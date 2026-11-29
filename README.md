@@ -1,169 +1,302 @@
+
 # spacc
 
 *species accumulating in the neighbourhood*
 
-[![CRAN status](https://www.r-pkg.org/badges/version/spacc)](https://CRAN.R-project.org/package=spacc)
-[![CRAN downloads](https://cranlogs.r-pkg.org/badges/grand-total/spacc)](https://cran.r-project.org/package=spacc)
-[![Monthly downloads](https://cranlogs.r-pkg.org/badges/spacc)](https://cran.r-project.org/package=spacc)
+<!-- badges: start -->
+
+[![CRAN
+status](https://www.r-pkg.org/badges/version/spacc)](https://CRAN.R-project.org/package=spacc)
+[![CRAN
+downloads](https://cranlogs.r-pkg.org/badges/grand-total/spacc)](https://cran.r-project.org/package=spacc)
+[![Monthly
+downloads](https://cranlogs.r-pkg.org/badges/spacc)](https://cran.r-project.org/package=spacc)
 [![R-CMD-check](https://github.com/gcol33/spacc/actions/workflows/R-CMD-check.yml/badge.svg)](https://github.com/gcol33/spacc/actions/workflows/R-CMD-check.yml)
-[![Codecov test coverage](https://codecov.io/gh/gcol33/spacc/graph/badge.svg)](https://app.codecov.io/gh/gcol33/spacc)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Codecov test
+coverage](https://codecov.io/gh/gcol33/spacc/graph/badge.svg)](https://app.codecov.io/gh/gcol33/spacc)
+[![License:
+MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+<!-- badges: end -->
 
-**Spatial species accumulation curves built by fixed-focus expansion in C++.**
+spacc builds species accumulation curves that add sampling sites in the
+order of their distance from a starting point, such as plots added one
+by one outward from a point in a survey region, and shows how the curve
+changes with that point.
 
-Sample a focal point in continuous space, rank every sampling unit by its distance from
-that point, then count new species along the ranking. `spacc` repeats this from many focal
-points (Rcpp/RcppParallel backend), so the curve carries a confidence ribbon showing how
-richness depends on *where* expansion begins.
-The classical curve in `vegan::specaccum()` shuffles sites in random order, without using
-their spatial arrangement. `spacc` reproduces that random-order curve and adds the spatial
-one, so you can read the gap between them.
+The classical curve of `specaccum()` in
+[vegan](https://vegandevs.github.io/vegan/) adds sites in random order,
+without using their spatial arrangement. spacc samples a focal point in
+continuous space, ranks every site by its distance from that point and
+counts the new species along the ranking. It repeats this from many
+focal points in C++ with RcppParallel, so the curve carries a confidence
+ribbon showing how richness depends on where the expansion begins. spacc
+also computes the random-order curve, so you can compare the two and
+judge how much the spatial arrangement of your sites matters.
+
+spacc supports:
+
+- **Seven expansion orders.** Fixed-focus nearest neighbours,
+  nearest-centroid expansion, a nearest-neighbour walk,
+  distance-weighted and direction-weighted growth, the classical random
+  order and the data order, chosen through `method`.
+- **Diversity beyond richness.** Hill numbers, beta diversity with
+  turnover and nestedness, coverage-based rarefaction, and phylogenetic
+  and functional diversity accumulate along the same spatial order;
+  [`spaccHill()`](https://gillescolling.com/spacc/reference/spaccHill.html)
+  is the entry point.
+- **Geographic coordinates.** `distance = "haversine"` works on
+  longitude and latitude with no projection step, and an sf polygon
+  through `focal_domain` restricts the focal points to a known study
+  boundary.
+- **Large site sets.** Above 500 sites the nearest-neighbour walk
+  switches from a distance matrix to a ball tree that drops visited
+  sites as the walk proceeds, and the centroid walk recomputes only the
+  distances that the centroid’s movement could have made the smallest,
+  for Euclidean and haversine distances alike ([How spatial accumulation
+  works](https://gillescolling.com/spacc/articles/theory.html#the-two-tier-traversal-backend)).
+- **Fitting and comparing curves.**
+  [`extrapolate()`](https://gillescolling.com/spacc/reference/extrapolate.html)
+  fits asymptotic richness models, including Michaelis-Menten, Lomolino,
+  Weibull, logistic and extreme value models, and `compare()` tests two
+  curves by permutation, bootstrap or area under the curve.
+
+Existing curves from `vegan::specaccum()` enter through `as_spacc()`, so
+they share the plotting and comparison methods. Each method follows a
+published definition, listed with its reference in the DESCRIPTION and
+in [How spatial accumulation
+works](https://gillescolling.com/spacc/articles/theory.html), and a
+methods section can cite those papers for the estimators and spacc for
+the spatial ordering.
 
 ## Installation
 
-```r
-install.packages("spacc")            # CRAN
+Install the released version from CRAN. Windows and macOS get a binary
+that needs no build tools:
 
-install.packages("pak")              # development version
+``` r
+install.packages("spacc")
+```
+
+The development version compiles C++ code. Install the build tools for
+your operating system first:
+
+| Operating system | Build tools |
+|----|----|
+| Windows | [Rtools](https://cran.r-project.org/bin/windows/Rtools/) matching your R version |
+| macOS | Run `xcode-select --install` in Terminal |
+| Debian / Ubuntu | Install `r-base-dev` |
+
+Check that R can find the compiler:
+
+``` r
+pkgbuild::has_build_tools(debug = TRUE)
+```
+
+Then install spacc from GitHub:
+
+``` r
+# install.packages("pak")
 pak::pak("gcol33/spacc")
 ```
 
-## Quick start
+The build needs GNU make and a C++17 compiler, which the build tools
+above provide. RcppParallel brings its own threading library, so no
+system libraries are needed.
 
-```r
+## Usage
+
+1.  Build a spatial accumulation curve with `spacc()` from a
+    site-by-species matrix and the site coordinates.
+2.  Build the random-order curve with `method = "random"` and test the
+    difference with `compare()`.
+3.  Fit an asymptote with `extrapolate()`, or follow other diversity
+    measures with `spaccHill()` and `spaccBeta()`.
+
+The input is a matrix or data frame with one row per site and one column
+per species, with presence-absence or abundance values, and the site
+coordinates as a data frame with columns `x` and `y` or an sf object of
+points. Coordinates are planar by default; `distance = "haversine"`
+reads the two columns as longitude and latitude in degrees.
+
+In the example below, each of 40 species occurs around its own position
+along the x axis, so neighbouring sites share species:
+
+``` r
 library(spacc)
 
-coords  <- data.frame(x = runif(100), y = runif(100))
-species <- matrix(rbinom(100 * 50, 1, 0.3), nrow = 100)
+set.seed(1)
+coords <- data.frame(x = runif(200), y = runif(200))
+centres <- runif(40)
+prob <- outer(coords$x, centres, function(x, m) exp(-(x - m)^2 / 0.02))
+species <- matrix(rbinom(length(prob), 1, prob), nrow = 200)
 
-# spatial accumulation around continuous focal points
-sac <- spacc(species, coords, method = "knn", n_seeds = 100)
+sac <- spacc(species, coords)
 plot(sac)
 ```
 
-## Spatial order, not random order
+<img src="man/figures/README-spacc-1.png" alt="Species accumulation curve rising from about 10 species at one site to all 40 species at around 150 sites, with a green band showing the 95% interval of the curves from 50 focal points"  />
 
-`vegan::specaccum()` accumulates sites in random or collector order, so geography drops out.
-`spacc()` keeps it: each curve expands around a continuous focal point, and the spread
-across focal points is the spatial signal. Run both and compare them directly.
+The line is the mean over 50 focal points, and the ribbon spans the 2.5%
+and 97.5% quantiles of the curves from single focal points.
 
-```r
-sac        <- spacc(species, coords, method = "knn",    n_seeds = 100)
-sac_random <- spacc(species, coords, method = "random", n_seeds = 100)
+Adding the sites in random order reaches the species in fewer sites,
+because each new site comes from anywhere in the region instead of the
+already sampled neighbourhood:
 
-comp <- compare(sac, sac_random)   # permutation, bootstrap, or AUC test
-plot(comp)
-```
-
-Seven expansion methods are available: `knn` (fixed-focus spatially constrained
-rarefaction), `kncn` (nearest-centroid expansion), `nn_walk` (a greedy nearest-neighbour
-traversal), `gaussian` and `cone` (distance- and direction-weighted growth), `random`
-(the classical null), and `collector` (data order). Geographic coordinates use
-`distance = "haversine"` with no projection step.
-
-By default, continuous focal points are sampled uniformly from the convex hull of the
-eligible sites. Pass an `sf` polygon through `focal_domain` when the study boundary is
-known, or pass exact coordinates through `focal_points` for reproducible focal definitions.
-
-## Backend selection
-
-The `nn_walk` and `kncn` methods pick a nearest-neighbour backend by site count,
-overridable with `backend`. Fixed-focus `knn` ranks distances directly.
-
-| Backend | Distance | Cost per query | When |
-|---|---|---|---|
-| Exact (brute force) | any | O(n) | <= 500 sites (auto) |
-| k-d tree ([nanoflann](https://github.com/jlblancoc/nanoflann)) | Euclidean | O(log n) | > 500 sites (auto) |
-| Ball tree | Haversine | O(log n) | > 500 sites, `distance = "haversine"` |
-
-```r
-sac <- spacc(species, coords_lonlat, distance = "haversine", n_seeds = 50)
-sac <- spacc(species, coords, backend = "kdtree", n_seeds = 50)
+``` r
+sac_random <- spacc(species, coords, method = "random")
+compare(sac, sac_random)
+#> Comparison: sac vs sac_random 
+#> ---------------------------------------- 
+#> Method: permutation (n=999)
+#> AUC difference: -1028.1 (p = 0.001**)
+#> Saturation: sac at 90 sites, sac_random at 10 sites
+#> 
+#> sac_random saturates faster.
 ```
 
 ## Diversity beyond richness
 
-Accumulation works for more than species counts. Each function carries the spatial ordering
-through to a different diversity measure, with `map = TRUE` and `as_sf()` for GIS output.
+Each diversity function carries the spatial ordering through to a
+different measure. Per-site values come with `map = TRUE`, and `as_sf()`
+turns them into an sf object for GIS:
 
-- **`spaccHill()`**: Hill numbers (q = 0, 1, 2) along the accumulation, extending the iNEXT
-  framework to spatial order.
-- **`spaccBeta()`**: beta diversity with turnover and nestedness components (Baselga 2010).
-- **`spaccCoverage()`**: coverage-based rarefaction via the Good-Turing estimator (Chao & Jost 2012).
-- **`spaccPhylo()` / `spaccFunc()`**: phylogenetic (MPD, MNTD) and functional (FDis, FRic) accumulation.
-- **`alphaDiversity()` / `gammaDiversity()` / `diversityPartition()`**: local, regional, and
-  alpha-beta-gamma decomposition (Jost 2007).
+``` r
+hill <- spaccHill(species, coords, q = c(0, 1, 2), map = TRUE)
+plot(hill, type = "map", q = 0)
 
-```r
-hill <- spaccHill(species, coords, q = c(0, 1, 2), n_seeds = 50, map = TRUE)
-plot(hill)                       # accumulation curves
-plot(hill, type = "map", q = 0)  # per-site richness map
-
-beta <- spaccBeta(species, coords, index = "sorensen", n_seeds = 50)
-plot(beta, partition = TRUE)     # turnover vs nestedness
+beta <- spaccBeta(species, coords, index = "sorensen")
+plot(beta, partition = TRUE)
 ```
+
+[Accumulating Hill numbers and partitioning
+diversity](https://gillescolling.com/spacc/articles/hill-numbers.html)
+covers Hill numbers and the alpha, beta and gamma partition, and
+[Accumulating phylogenetic and functional
+diversity](https://gillescolling.com/spacc/articles/phylo-functional.html)
+covers the phylogenetic and functional measures.
 
 ## Grouped and spatiotemporal accumulation
 
-Split species into groups (native vs alien, families, any factor) and accumulate each under
-the **same** spatial site ordering, or add a temporal axis to weight space against time.
+`groups` splits the species into groups, such as native and alien
+species or families, and accumulates each under the same spatial site
+order. `time` adds a temporal axis to the distance; the two weights
+below set how much space and time each count:
 
-```r
-# same spatial ordering, separate curve per group
+``` r
 sac_grouped <- spacc(species, coords, groups = status, seed = 42)
 plot(sac_grouped, facet = TRUE)
 
-# sites sampled across years: weighted space-time distance
 sac_st <- spacc(species, coords, method = "nn_walk",
                 time = site_years, w_space = 1, w_time = 0.5)
 ```
 
-## Fitting and standardizing
-
-- **`extrapolate()`**: asymptotic richness models (Michaelis-Menten, Lomolino, Weibull,
-  logistic, EVT).
-- **`compare()`**: permutation, bootstrap, or AUC tests between curves.
-- **`rarefy()` / `subsample()`**: rarefaction to common effort, spatial subsampling.
-- **`coleman()` / `mao_tau()` / `spatialRarefaction()`**: analytical (non-simulation) curves.
-- **`as_spacc()`**: bring an existing `vegan::specaccum()` object into the same plotting and
-  comparison machinery.
+[Comparing curves between groups and
+regions](https://gillescolling.com/spacc/articles/comparing-curves.html)
+covers grouped curves and their comparison.
 
 ## Documentation
 
-- [Getting Started](https://gillescolling.com/spacc/articles/quickstart.html)
-- [Diversity Accumulation](https://gillescolling.com/spacc/articles/diversity.html)
-- [Extrapolation](https://gillescolling.com/spacc/articles/extrapolation.html)
-- [Spatial Analysis](https://gillescolling.com/spacc/articles/spatial-analysis.html)
-- [Community Assembly](https://gillescolling.com/spacc/articles/community-assembly.html)
-- [Richness Estimation](https://gillescolling.com/spacc/articles/richness-estimation.html)
-- [Rarefaction](https://gillescolling.com/spacc/articles/rarefaction-standardization.html)
-- [Methods and Algorithms](https://gillescolling.com/spacc/articles/theory.html)
-- [Function Reference](https://gillescolling.com/spacc/reference/)
+Start with [Getting started with
+spacc](https://gillescolling.com/spacc/articles/spacc.html): one path
+from a site-by-species matrix to spatial and random-order curves, their
+comparison and extrapolation.
+
+The [article index](https://gillescolling.com/spacc/articles/index.html)
+groups the guides by task, and the first article of each group is the
+one to read first:
+
+- Building curves: [Preparing site-by-species
+  data](https://gillescolling.com/spacc/articles/data-preparation.html),
+  [Choosing an accumulation
+  order](https://gillescolling.com/spacc/articles/accumulation-orders.html),
+  [Comparing curves between groups and
+  regions](https://gillescolling.com/spacc/articles/comparing-curves.html)
+  and [Running on many
+  sites](https://gillescolling.com/spacc/articles/large-data.html).
+- Diversity: [Accumulating Hill numbers and partitioning
+  diversity](https://gillescolling.com/spacc/articles/hill-numbers.html),
+  [Accumulating beta
+  diversity](https://gillescolling.com/spacc/articles/beta-diversity.html)
+  and [Accumulating phylogenetic and functional
+  diversity](https://gillescolling.com/spacc/articles/phylo-functional.html).
+- Effort and completeness: [Rarefying to equal
+  effort](https://gillescolling.com/spacc/articles/rarefaction.html),
+  [Standardising by sample
+  coverage](https://gillescolling.com/spacc/articles/coverage.html),
+  [Estimating total
+  richness](https://gillescolling.com/spacc/articles/richness-estimators.html)
+  and [Extrapolating curves and predicting
+  richness](https://gillescolling.com/spacc/articles/extrapolation.html).
+- Spatial patterns: [Measuring distance decay and zeta
+  diversity](https://gillescolling.com/spacc/articles/turnover.html),
+  [Testing turnover against null
+  models](https://gillescolling.com/spacc/articles/null-models.html),
+  [Relating diversity to
+  area](https://gillescolling.com/spacc/articles/area-relationships.html),
+  [Mapping per-site metrics and
+  wavefronts](https://gillescolling.com/spacc/articles/site-maps.html)
+  and [Partitioning spatial
+  structure](https://gillescolling.com/spacc/articles/spatial-structure.html).
+- Background: [How spatial accumulation
+  works](https://gillescolling.com/spacc/articles/theory.html) explains
+  the expansion methods, distance metrics and nearest-neighbour
+  backends.
+- [Full reference](https://gillescolling.com/spacc/reference/): every
+  function, grouped by task, each group linked to its article.
+
+## Getting help
+
+Questions and bug reports go to the [GitHub
+issues](https://github.com/gcol33/spacc/issues). A bug report is easiest
+to act on with a small reproducible example, for instance made with
+[reprex](https://reprex.tidyverse.org/).
+
+## Contributing
+
+Pull requests are welcome; see the [contributing
+guide](https://gillescolling.com/spacc/CONTRIBUTING.html).
 
 ## Support
 
-> "Software is like sex: it's better when it's free." — Linus Torvalds
+> “Software is like sex: it’s better when it’s free.” — Linus Torvalds
 
-I'm a PhD student who builds R packages in my free time because I believe good tools
-should be free and open. I started these projects for my own work and figured others
-might find them useful too.
+I’m a PhD student who builds R packages in my free time because I
+believe good tools should be free and open. I started these projects for
+my own work and figured others might find them useful too.
 
-If this package saved you some time, buying me a coffee is a nice way to say thanks.
-It helps with my coffee addiction.
+If this package saved you some time, buying me a coffee is a nice way to
+say thanks. It helps with my coffee addiction.
 
-[![Buy Me A Coffee](https://img.shields.io/badge/-Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/gcol33)
+[![Buy Me A
+Coffee](https://img.shields.io/badge/-Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/gcol33)
 
 ## License
 
-MIT (see the LICENSE.md file)
+spacc is licensed under MIT.
 
 ## Citation
 
-```bibtex
-@Manual{spacc,
+``` text
+Colling G (2026). _spacc: Fast Spatial Species Accumulation Curves_.
+doi:10.32614/CRAN.package.spacc
+<https://doi.org/10.32614/CRAN.package.spacc>. R package version 1.0.0,
+<https://gillescolling.com/spacc/>.
+```
+
+BibTeX:
+
+``` bibtex
+@Manual{colling2026spacc,
+  title = {spacc: Fast Spatial Species Accumulation Curves},
   author = {Gilles Colling},
-  title  = {spacc: Fast Spatial Species Accumulation Curves},
-  year   = {2026},
-  url    = {https://CRAN.R-project.org/package=spacc}
+  year = {2026},
+  note = {R package version 1.0.0},
+  url = {https://gillescolling.com/spacc/},
+  doi = {10.32614/CRAN.package.spacc},
 }
 ```
+
+Download the citation as
+[BibTeX](https://gillescolling.com/spacc/spacc.bib) or
+[RIS](https://gillescolling.com/spacc/spacc.ris).

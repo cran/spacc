@@ -1,4 +1,4 @@
-#' Alpha Diversity (Per-Site)
+#' Compute alpha diversity per site
 #'
 #' Compute Hill numbers for each site individually.
 #'
@@ -19,7 +19,7 @@
 #'
 #' @references
 #' Jost, L. (2007). Partitioning diversity into independent alpha and beta
-#' components. Ecology, 88, 2427-2439.
+#' components. Ecology, 88, 2427-2439. \doi{10.1890/06-1736.1}
 #'
 #' @seealso [gammaDiversity()] for regional diversity, [diversityPartition()]
 #'   for full alpha-beta-gamma decomposition
@@ -34,7 +34,7 @@
 #'
 #' @export
 alphaDiversity <- function(x, q = c(0, 1, 2), coords = NULL) {
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   n_sites <- nrow(x)
   result <- matrix(NA, nrow = n_sites, ncol = length(q))
   colnames(result) <- paste0("q", q)
@@ -65,7 +65,7 @@ alphaDiversity <- function(x, q = c(0, 1, 2), coords = NULL) {
     class = "spacc_alpha"
   )
 }
-#' Gamma Diversity (Regional)
+#' Compute regional (gamma) diversity
 #'
 #' Compute Hill numbers for the pooled community across all sites.
 #'
@@ -81,7 +81,7 @@ alphaDiversity <- function(x, q = c(0, 1, 2), coords = NULL) {
 #'
 #' @references
 #' Jost, L. (2007). Partitioning diversity into independent alpha and beta
-#' components. Ecology, 88, 2427-2439.
+#' components. Ecology, 88, 2427-2439. \doi{10.1890/06-1736.1}
 #'
 #' @seealso [alphaDiversity()] for local diversity, [diversityPartition()]
 #'   for full alpha-beta-gamma decomposition
@@ -92,21 +92,22 @@ alphaDiversity <- function(x, q = c(0, 1, 2), coords = NULL) {
 #'
 #' @export
 gammaDiversity <- function(x, q = c(0, 1, 2)) {
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   # Pool abundances across all sites
   pooled <- colSums(x)
   result <- sapply(q, function(qi) calc_hill_number(pooled, qi))
   names(result) <- paste0("q", q)
   result
 }
-#' Alpha-Beta-Gamma Diversity Partitioning
+#' Partition diversity into alpha, beta and gamma components
 #'
 #' Decompose regional (gamma) diversity into local (alpha) and turnover (beta)
 #' components using multiplicative partitioning of Hill numbers.
 #'
 #' @param x A site-by-species matrix (abundance data).
 #' @param q Numeric vector. Orders of diversity. Default `c(0, 1, 2)`.
-#' @param weights Character or numeric. Site weights for alpha calculation:
+#' @param weights Character or numeric. Site weights, used for alpha and
+#'   for gamma:
 #'   - `"equal"`: Equal weights (default)
 #'   - `"proportional"`: Weights proportional to site abundance
 #'   - Numeric vector of custom weights
@@ -132,13 +133,25 @@ gammaDiversity <- function(x, q = c(0, 1, 2)) {
 #'   n_sites = all completely different)
 #' - **Gamma**: Total effective number of species in the region
 #'
+#' Alpha and gamma use the same site weights \eqn{w_j}. Gamma is the Hill
+#' number of the weighted mean relative abundances \eqn{\sum_j w_j p_{ij}}.
+#' Alpha is (Jost 2007, Eq. 11a, p. 2431)
+#' \deqn{{}^qD_\alpha = \left(\frac{\sum_j w_j^q \sum_i p_{ij}^q}{\sum_j w_j^q}\right)^{1/(1-q)},}
+#' and \eqn{\exp(\sum_j w_j H_j)} with the Shannon entropies \eqn{H_j} at
+#' \eqn{q = 1} (Eq. 11b); at \eqn{q = 0} the weights drop out and alpha is
+#' the mean site richness. With equal weights every site counts the same
+#' whatever its number of individuals. With `"proportional"` weights gamma is
+#' the Hill number of the pooled counts, as returned by [gammaDiversity()].
+#' With unequal weights alpha never exceeds gamma only at \eqn{q = 0} and
+#' \eqn{q = 1}; at other orders it can (Jost 2007, p. 2433).
+#'
 #' Beta diversity is interpreted as the effective number of communities:
 #' - Beta = 1: All sites have identical composition
 #' - Beta = n_sites: Sites share no species
 #'
 #' @references
 #' Jost, L. (2007). Partitioning diversity into independent alpha and beta
-#' components. Ecology, 88, 2427-2439.
+#' components. Ecology, 88, 2427-2439. \doi{10.1890/06-1736.1}
 #'
 #' Chao, A., Chiu, C.H. & Jost, L. (2014). Unifying species diversity, phylogenetic
 #' diversity, functional diversity, and related similarity and differentiation
@@ -161,7 +174,7 @@ gammaDiversity <- function(x, q = c(0, 1, 2)) {
 #'
 #' @export
 diversityPartition <- function(x, q = c(0, 1, 2), weights = "equal", coords = NULL) {
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   n_sites <- nrow(x)
   n_species <- ncol(x)
 
@@ -190,13 +203,17 @@ diversityPartition <- function(x, q = c(0, 1, 2), weights = "equal", coords = NU
       # Geometric mean for q=1
       exp(sum(w * log(alpha_per_site[[j]] + 1e-10)))
     } else {
-      # Power mean for other q
-      (sum(w * alpha_per_site[[j]]^(1 - q[j])))^(1 / (1 - q[j]))
+      # Power mean for other q, sites weighted by w^q
+      wq <- w^q[j]
+      (sum(wq * alpha_per_site[[j]]^(1 - q[j])) / sum(wq))^(1 / (1 - q[j]))
     }
   })
   names(alpha) <- paste0("q", q)
-  # Gamma diversity
-  gamma <- gammaDiversity(x, q)
+  # Gamma diversity: Hill numbers of the weighted mean relative abundances
+  site_totals <- rowSums(x)
+  relative <- x / ifelse(site_totals > 0, site_totals, 1)
+  gamma <- vapply(q, function(qi) calc_hill_number(colSums(w * relative), qi), numeric(1))
+  names(gamma) <- paste0("q", q)
   # Beta = gamma / alpha (multiplicative partitioning)
   beta <- gamma / alpha
   names(beta) <- paste0("q", q)
@@ -360,7 +377,7 @@ as_sf.spacc_partition <- function(x, crs = NULL) {
 # DIVERSITY PROFILES
 # ============================================================================
 
-#' Diversity Profile
+#' Compute a diversity profile across orders q
 #'
 #' Compute Hill numbers across a continuous range of diversity orders (q),
 #' producing a diversity profile for each site and the regional pool.
@@ -448,7 +465,7 @@ diversityProfile <- function(x, q = seq(0, 3, by = 0.1),
     stop("Supply either `traits` (functional) or `tree` (phylogenetic), not both.")
   }
 
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   n_sites <- nrow(x)
   n_species <- ncol(x)
 

@@ -2,7 +2,7 @@
 % Please edit documentation in R/beta_decay.R
 \name{betaDecay}
 \alias{betaDecay}
-\title{Beta Distance-Decay}
+\title{Fit distance-decay models to pairwise beta dissimilarity}
 \usage{
 betaDecay(
   x,
@@ -59,6 +59,10 @@ Three decay models are available:
 \item \strong{Power}: \eqn{\beta = a \cdot d^b}
 \item \strong{Linear}: \eqn{\beta = a + b \cdot d}
 }
+
+Each model is fitted by least squares to the dissimilarities of all pairs
+at positive distance, so the AIC values of the three models compare fits
+to the same data, as in \code{betapart::decay.model()}.
 
 The half-life (exponential model) is the distance at which similarity
 decays to half its initial value: \eqn{d_{1/2} = \ln(2) / b}.

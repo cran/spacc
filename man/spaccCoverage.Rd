@@ -2,7 +2,7 @@
 % Please edit documentation in R/coverage.R
 \name{spaccCoverage}
 \alias{spaccCoverage}
-\title{Coverage-Based Spatial Rarefaction}
+\title{Accumulate species with sample coverage tracking}
 \usage{
 spaccCoverage(
   x,
@@ -17,6 +17,7 @@ spaccCoverage(
   progress = TRUE,
   seed = NULL,
   map = FALSE,
+  map_k = NULL,
   focal_points = NULL,
   focal_domain = NULL
 )
@@ -54,8 +55,15 @@ cells, a plot network). Requires \code{coverage = "chiu"}. \code{NULL} (default)
 \item{seed}{Integer. Random seed.}
 
 \item{map}{Logical. If \code{TRUE}, run accumulation from every site as seed
-and store per-site final coverage and richness for spatial mapping. Enables
-\code{\link[=as_sf]{as_sf()}} and \code{plot(type = "map")}. Default \code{FALSE}.}
+and store per-site coverage, richness and individuals at \code{map_k} sites
+for spatial mapping. Enables \code{\link[=as_sf]{as_sf()}} and \code{plot(type = "map")}.
+Default \code{FALSE}.}
+
+\item{map_k}{Integer. With \code{map = TRUE}, the number of sites accumulated
+from each site before its value is read: the map shows the coverage, richness and number of individuals of
+each site's neighbourhood of \code{map_k} sites. Required with \code{map = TRUE};
+\code{map_k = 1} is the site alone. The last step pools every site, so it is
+the same for all sites.}
 
 \item{focal_points}{Optional focal points for \code{method = "knn"}. See \code{\link[=spacc]{spacc()}}.}
 
@@ -67,6 +75,8 @@ An object of class \code{spacc_coverage} containing:
 \item{individuals}{Matrix of individual counts}
 \item{coverage}{Matrix of coverage estimates}
 \item{pooled}{Species abundances pooled over all sites}
+\item{first_site}{Species abundances of each seed's first site
+(n_seeds x n_species)}
 \item{coverage_type}{Coverage estimator used (\code{"chao"} or \code{"chiu"})}
 \item{n_units}{Number of units in the finite population, or \code{NULL}}
 \item{coords, n_seeds, n_sites, method}{Parameters used}
@@ -82,8 +92,12 @@ represented by observed species. It provides a measure of sampling
 completeness that is independent of sample size.
 
 The \strong{Chao-Jost (2012)} estimator counts singletons (f1) and doubletons
-(f2) in the cumulative abundance vector. It assumes individuals are sampled
-independently, which may not hold for plot-based spatial data.
+(f2) in the cumulative abundance vector of \eqn{n} individuals,
+\deqn{C = 1 - \frac{f_1}{n} \frac{(n-1) f_1}{(n-1) f_1 + 2 f_2},}
+with the second factor \eqn{\frac{(n-1)(f_1-1)}{(n-1)(f_1-1) + 2}} when
+there are no doubletons, as in iNEXT; one individual gives 0. It assumes
+individuals are sampled independently, which may not hold for plot-based
+spatial data.
 
 The \strong{Chiu (2023)} estimator uses incidence frequency counts instead:
 Q1 (species in exactly 1 site), Q2 (species in exactly 2 sites), and G1
@@ -103,7 +117,7 @@ undetected species. It vanishes at \eqn{w = 1}: the coverage reaches 1 once
 the accumulation has visited every unit. On simulated grids its error is
 lower than that of the with-replacement form from \eqn{w = 0.5} on, and
 several-fold lower near a census; it is about equal at \eqn{w = 0.3} and
-larger at \eqn{w = 0.1} on a sparse grid (\code{vignette("extrapolation")}).
+larger at \eqn{w = 0.1} on a sparse grid (\href{https://gillescolling.com/spacc/articles/coverage.html}{Standardising by sample coverage}).
 
 Coverage-based rarefaction allows fair comparison of diversity across
 communities with different abundances by standardizing to equal completeness

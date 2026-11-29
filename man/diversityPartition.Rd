@@ -2,7 +2,7 @@
 % Please edit documentation in R/diversity.R
 \name{diversityPartition}
 \alias{diversityPartition}
-\title{Alpha-Beta-Gamma Diversity Partitioning}
+\title{Partition diversity into alpha, beta and gamma components}
 \usage{
 diversityPartition(x, q = c(0, 1, 2), weights = "equal", coords = NULL)
 }
@@ -11,7 +11,8 @@ diversityPartition(x, q = c(0, 1, 2), weights = "equal", coords = NULL)
 
 \item{q}{Numeric vector. Orders of diversity. Default \code{c(0, 1, 2)}.}
 
-\item{weights}{Character or numeric. Site weights for alpha calculation:
+\item{weights}{Character or numeric. Site weights, used for alpha and
+for gamma:
 \itemize{
 \item \code{"equal"}: Equal weights (default)
 \item \code{"proportional"}: Weights proportional to site abundance
@@ -47,6 +48,18 @@ n_sites = all completely different)
 \item \strong{Gamma}: Total effective number of species in the region
 }
 
+Alpha and gamma use the same site weights \eqn{w_j}. Gamma is the Hill
+number of the weighted mean relative abundances \eqn{\sum_j w_j p_{ij}}.
+Alpha is (Jost 2007, Eq. 11a, p. 2431)
+\deqn{{}^qD_\alpha = \left(\frac{\sum_j w_j^q \sum_i p_{ij}^q}{\sum_j w_j^q}\right)^{1/(1-q)},}
+and \eqn{\exp(\sum_j w_j H_j)} with the Shannon entropies \eqn{H_j} at
+\eqn{q = 1} (Eq. 11b); at \eqn{q = 0} the weights drop out and alpha is
+the mean site richness. With equal weights every site counts the same
+whatever its number of individuals. With \code{"proportional"} weights gamma is
+the Hill number of the pooled counts, as returned by \code{\link[=gammaDiversity]{gammaDiversity()}}.
+With unequal weights alpha never exceeds gamma only at \eqn{q = 0} and
+\eqn{q = 1}; at other orders it can (Jost 2007, p. 2433).
+
 Beta diversity is interpreted as the effective number of communities:
 \itemize{
 \item Beta = 1: All sites have identical composition
@@ -67,7 +80,7 @@ print(part)
 }
 \references{
 Jost, L. (2007). Partitioning diversity into independent alpha and beta
-components. Ecology, 88, 2427-2439.
+components. Ecology, 88, 2427-2439. \doi{10.1890/06-1736.1}
 
 Chao, A., Chiu, C.H. & Jost, L. (2014). Unifying species diversity, phylogenetic
 diversity, functional diversity, and related similarity and differentiation

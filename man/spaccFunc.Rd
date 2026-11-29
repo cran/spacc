@@ -2,7 +2,7 @@
 % Please edit documentation in R/phylofunc.R
 \name{spaccFunc}
 \alias{spaccFunc}
-\title{Spatial Functional Diversity Accumulation}
+\title{Accumulate functional diversity along a spatial order}
 \usage{
 spaccFunc(
   x,
@@ -17,6 +17,7 @@ spaccFunc(
   progress = TRUE,
   seed = NULL,
   map = FALSE,
+  map_k = NULL,
   focal_points = NULL,
   focal_domain = NULL,
   axis_length_k = NULL,
@@ -33,7 +34,8 @@ spaccFunc(
 \item{metric}{Character vector. Metrics to compute:
 \itemize{
 \item \code{"fdis"}: Functional Dispersion (mean distance to centroid)
-\item \code{"fric"}: Functional Richness (convex hull volume approximation)
+\item \code{"fric"}: Functional Richness (volume of the box spanned by the
+trait ranges)
 \item \code{"rao"}: Rao's quadratic entropy (abundance-weighted mean pairwise
 Euclidean trait distance)
 \item \code{"K"}: aggregated functional diversity (Wojcik et al. 2024), reported
@@ -56,8 +58,14 @@ with its four facets as \code{k_richness}, \code{k_biomass_evenness},
 \item{seed}{Integer. Random seed.}
 
 \item{map}{Logical. If \code{TRUE}, run accumulation from every site as seed
-and store per-site final values for spatial mapping. Enables
+and store per-site values at \code{map_k} sites for spatial mapping. Enables
 \code{\link[=as_sf]{as_sf()}} and \code{plot(type = "map")}. Default \code{FALSE}.}
+
+\item{map_k}{Integer. With \code{map = TRUE}, the number of sites accumulated
+from each site before its value is read: the map shows each metric for
+the site's neighbourhood of \code{map_k} sites. Required with \code{map = TRUE};
+\code{map_k = 1} is the site alone. The last step pools every site, so it is
+the same for all sites.}
 
 \item{focal_points}{Optional focal points for \code{method = "knn"}. See \code{\link[=spacc]{spacc()}}.}
 
@@ -86,8 +94,12 @@ Functional diversity metrics quantify trait space occupation:
 \itemize{
 \item \strong{FDis (Functional Dispersion)}: Abundance-weighted mean distance from
 the community centroid in trait space. Captures functional divergence.
-\item \strong{FRic (Functional Richness)}: Volume of trait space occupied (convex hull).
-Requires more species than traits to compute.
+\item \strong{FRic (Functional Richness)}: Volume of the box spanned by the present
+species in trait space, the product of their ranges on each trait. The
+box contains the convex hull that functional richness is often defined
+by, and equals it for a single trait. It is 0 until there are more
+species than traits and the species differ on every trait. Traits enter
+on their own scales.
 \item \strong{K (aggregated functional diversity)}: the geometric mean of four
 facets between 0 and 1, each equal to 1 when species are spread
 uniformly along the trait axis with equal abundances (Wojcik et al.

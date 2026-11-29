@@ -1,4 +1,4 @@
-#' Standardized Effect Size (SES) via Null Models
+#' Compute standardized effect sizes (SES) against null models
 #'
 #' Compute standardized effect sizes by comparing observed diversity metrics
 #' against a null distribution from randomized communities. Supports multiple
@@ -56,10 +56,26 @@
 #' SES is computed as:
 #' \deqn{SES = \frac{observed - \bar{null}}{sd_{null}}}
 #'
-#' A two-tailed p-value is calculated as the proportion of null values at
-#' least as extreme as the observed value:
-#' \deqn{p = \frac{2 \cdot \min(r, n_{perm} + 1 - r)}{n_{perm} + 1}}
-#' where \eqn{r} is the rank of the observed value among null values.
+#' The two-tailed permutation p-value doubles the smaller of the two
+#' one-tailed p-values \eqn{(b + 1)/(n_{perm} + 1)}, each counted with the
+#' observed value included among the permutations (Phipson & Smyth 2010,
+#' Sections 4 and 5):
+#' \deqn{p = \min\left(1, \frac{2 \cdot (\min(b_{\le}, b_{\ge}) + 1)}{n_{perm} + 1}\right)}
+#' where \eqn{b_{\le}} is the number of null values at or below the observed
+#' value and \eqn{b_{\ge}} the number at or above it. A null value equal to
+#' the observed one counts in both tails, so an observed value that every
+#' null value equals has \eqn{p = 1}. The smallest attainable p-value is
+#' \eqn{2 / (n_{perm} + 1)}. Permutations on which the analysis fails are
+#' dropped, and \eqn{n_{perm}} is then the number of valid ones (`n_valid`).
+#'
+#' Under the null hypothesis the observed value is equally likely to take
+#' any of the \eqn{n_{perm} + 1} ranks, and this p-value is exactly the
+#' probability of a rank at least as far into either tail, so a test at
+#' level \eqn{\alpha} rejects with probability at most \eqn{\alpha}.
+#' `vegan::oecosimu()` computes \eqn{(2 \min(b_{\le}, b_{\ge}) + 1)/(n_{perm} + 1)},
+#' which is smaller by \eqn{1/(n_{perm} + 1)}: with 99 permutations its
+#' smallest value is 0.01, which a null observation reaches with probability
+#' 0.02.
 #'
 #' **Null model algorithms:**
 #' - `"frequency"`: Tests whether species composition matters given observed
@@ -86,6 +102,11 @@
 #' @references
 #' Gotelli, N.J. (2000). Null model analysis of species co-occurrence patterns.
 #' Ecology, 81, 2606-2621.
+#'
+#' Phipson, B. & Smyth, G.K. (2010). Permutation p-values should never be
+#' zero: calculating exact p-values when permutations are randomly drawn.
+#' Statistical Applications in Genetics and Molecular Biology, 9(1).
+#' \doi{10.2202/1544-6115.1585}
 #'
 #' Strona, G., Nappo, D., Boccacci, F., Fattorini, S. & San-Miguel-Ayanz, J.
 #' (2014). A fast and unbiased procedure to randomize ecological binary
@@ -123,7 +144,7 @@ ses <- function(x, species,
   null_model <- match.arg(null_model)
   if (!is.null(seed)) set.seed(seed)
 
-  species <- as.matrix(species)
+  species <- .as_species_matrix(species)
   input_class <- class(x)[1]
 
   # Spatial null models require coords
@@ -201,10 +222,8 @@ ses <- function(x, species,
 
   ses_vals <- ifelse(null_sd > 0, (observed - null_mean) / null_sd, 0)
 
-  # Two-tailed p-value
   p_value <- vapply(seq_along(observed), function(i) {
-    rank_obs <- sum(null_values[, i] <= observed[i]) + 1
-    2 * min(rank_obs, n_valid + 2 - rank_obs) / (n_valid + 1)
+    .permutation_p(observed[i], null_values[, i])
   }, numeric(1))
 
   if (progress) cli_success(sprintf("Done (%d valid permutations)", n_valid))
@@ -226,6 +245,16 @@ ses <- function(x, species,
     ),
     class = "spacc_ses"
   )
+}
+
+
+# Two-tailed permutation p-value: twice the smaller one-tailed p-value, each
+# counting the observed value among the permutations. Ties count in both
+# tails.
+.permutation_p <- function(observed, null) {
+  at_or_below <- sum(null <= observed)
+  at_or_above <- sum(null >= observed)
+  min(1, 2 * (min(at_or_below, at_or_above) + 1) / (length(null) + 1))
 }
 
 
@@ -299,15 +328,23 @@ extract_ses_metric <- function(x, metric = NULL) {
 rerun_analysis <- function(original, null_species, coords, parallel, n_cores,
                            focal_points = NULL) {
   cls <- class(original)[1]
-  distance <- original$distance %||% "euclidean"
+  # spacc_beta keeps the cumulative distances in `distance`
+  distance <- if (cls == "spacc_beta") original$distance_type else original$distance
+  distance <- distance %||% "euclidean"
 
   switch(cls,
     "spacc" = {
+      # Under `time`, knn draws focal sites and takes no focal points.
       spacc(null_species, coords,
             n_seeds = original$n_seeds,
             method = original$method,
             distance = distance,
-            focal_points = focal_points,
+            focal_points = if (is.null(original$time)) focal_points else NULL,
+            sigma = original$sigma,
+            cone_width = original$cone_width %||% (pi / 4),
+            time = original$time,
+            w_space = original$w_space %||% 1,
+            w_time = original$w_time %||% 1,
             parallel = parallel, n_cores = n_cores,
             progress = FALSE)
     },
@@ -443,73 +480,13 @@ randomize_matrix <- function(m, method, coords = NULL) {
 
 # Independent swap algorithm (Gotelli 2000)
 independent_swap <- function(m, n_swaps) {
-  nr <- nrow(m)
-  nc <- ncol(m)
-
-  for (s in seq_len(n_swaps)) {
-    # Pick 2 random rows and 2 random columns
-    rows <- sample(nr, 2)
-    cols <- sample(nc, 2)
-
-    submat <- m[rows, cols]
-
-    # Check for 2x2 checkerboard pattern to swap
-    if ((submat[1, 1] == 1 && submat[2, 2] == 1 &&
-         submat[1, 2] == 0 && submat[2, 1] == 0) ||
-        (submat[1, 1] == 0 && submat[2, 2] == 0 &&
-         submat[1, 2] == 1 && submat[2, 1] == 1)) {
-      # Swap
-      m[rows[1], cols[1]] <- 1L - m[rows[1], cols[1]]
-      m[rows[2], cols[2]] <- 1L - m[rows[2], cols[2]]
-      m[rows[1], cols[2]] <- 1L - m[rows[1], cols[2]]
-      m[rows[2], cols[1]] <- 1L - m[rows[2], cols[1]]
-    }
-  }
-  m
+  cpp_independent_swap(m, n_swaps)
 }
 
 
 # Curveball algorithm (Strona et al. 2014)
 curveball <- function(m) {
-  nr <- nrow(m)
-
-  # Get column indices of 1s for each row
-  row_cols <- lapply(seq_len(nr), function(i) which(m[i, ] == 1L))
-
-  n_trades <- 5L * nr
-
-  for (t in seq_len(n_trades)) {
-    # Pick two random rows
-    ab <- sample(nr, 2)
-    a <- ab[1]
-    b <- ab[2]
-
-    # Find exclusive columns
-    only_a <- setdiff(row_cols[[a]], row_cols[[b]])
-    only_b <- setdiff(row_cols[[b]], row_cols[[a]])
-
-    n_a <- length(only_a)
-    n_b <- length(only_b)
-    n_trade <- min(n_a, n_b)
-    if (n_trade == 0) next
-
-    # Randomly select number and which columns to trade
-    # safe_sample avoids sample(x, n) interpreting scalar x as 1:x
-    n_swap <- sample.int(n_trade, 1)
-    swap_a <- if (n_a == 1) only_a else only_a[sample.int(n_a, n_swap)]
-    swap_b <- if (n_b == 1) only_b else only_b[sample.int(n_b, n_swap)]
-
-    # Trade: row a gives swap_a, receives swap_b; row b gives swap_b, receives swap_a
-    row_cols[[a]] <- sort(c(setdiff(row_cols[[a]], swap_a), swap_b))
-    row_cols[[b]] <- sort(c(setdiff(row_cols[[b]], swap_b), swap_a))
-  }
-
-  # Reconstruct matrix
-  result <- matrix(0L, nrow = nr, ncol = ncol(m))
-  for (i in seq_len(nr)) {
-    result[i, row_cols[[i]]] <- 1L
-  }
-  result
+  cpp_curveball(m, 5L * nrow(m))
 }
 
 
@@ -532,12 +509,7 @@ torus_shift <- function(pa, coords) {
   new_y <- ((coords$y - y_range[1] + dy) %% y_width) + y_range[1]
 
   # For each shifted site, find nearest original site
-  # Simple O(n^2) matching - fine for typical use
-  mapping <- integer(n)
-  for (i in seq_len(n)) {
-    dists <- (new_x[i] - coords$x)^2 + (new_y[i] - coords$y)^2
-    mapping[i] <- which.min(dists)
-  }
+  mapping <- cpp_nearest_point(new_x, new_y, coords$x, coords$y)
 
   # Reassign rows
   pa[mapping, , drop = FALSE]
@@ -567,26 +539,9 @@ spatial_swap <- function(pa, coords, n_swaps = NULL) {
 
   if (is.null(n_swaps)) n_swaps <- 5L * sum(pa)
 
-  for (s in seq_len(n_swaps)) {
-    # Pick a random proximate pair
-    pair_idx <- sample.int(n_pairs, 1)
-    rows <- valid_pairs[pair_idx, ]
-    cols <- sample(nc, 2)
-
-    submat <- pa[rows, cols]
-
-    # Check for checkerboard pattern to swap
-    if ((submat[1, 1] == 1 && submat[2, 2] == 1 &&
-         submat[1, 2] == 0 && submat[2, 1] == 0) ||
-        (submat[1, 1] == 0 && submat[2, 2] == 0 &&
-         submat[1, 2] == 1 && submat[2, 1] == 1)) {
-      pa[rows[1], cols[1]] <- 1L - pa[rows[1], cols[1]]
-      pa[rows[2], cols[2]] <- 1L - pa[rows[2], cols[2]]
-      pa[rows[1], cols[2]] <- 1L - pa[rows[1], cols[2]]
-      pa[rows[2], cols[1]] <- 1L - pa[rows[2], cols[1]]
-    }
-  }
-  pa
+  # Swaps between a random proximate pair of sites
+  storage.mode(valid_pairs) <- "integer"
+  cpp_independent_swap(pa, n_swaps, unname(valid_pairs))
 }
 
 

@@ -2,7 +2,7 @@
 % Please edit documentation in R/analytical.R
 \name{mao_tau}
 \alias{mao_tau}
-\title{Exact (Mao Tau) Expected Accumulation}
+\title{Compute the exact (Mao Tau) expected accumulation curve}
 \usage{
 mao_tau(x)
 }
@@ -16,6 +16,17 @@ A data.frame with columns: sites, expected, sd, lower, upper
 Compute the expected species accumulation curve using sample-based
 rarefaction (Mao Tau estimator). This is analytically identical to
 the expected curve from random permutations.
+}
+\details{
+The expected richness of \eqn{h} of the \eqn{H} sites is
+\eqn{\tau(h) = \sum_i (1 - \alpha_{ih})}, where \eqn{\alpha_{ih}} is the
+probability that none of the \eqn{h} sites holds species \eqn{i}. The
+standard deviation is the unconditional one of Colwell et al. (2004, Eq. 6),
+\deqn{\sigma^2(h) = \sum_i (1 - \alpha_{ih})^2 - \frac{\tau(h)^2}{\tilde{S}},}
+with \eqn{\tilde{S}} the Chao2 estimate of total richness (\code{\link[=chao2]{chao2()}}). It
+treats the \eqn{H} sites as a sample of a larger assemblage, so it does
+not fall to 0 at \eqn{h = H}, and \code{vegan::specaccum(method = "exact", conditioned = FALSE, gamma = "chao")} gives the same values. \code{lower} and
+\code{upper} are \eqn{\tau(h) \pm 1.96 \sigma(h)}.
 }
 \references{
 Colwell, R.K., Mao, C.X. & Chang, J. (2004). Interpolating, extrapolating,

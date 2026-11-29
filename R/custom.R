@@ -1,4 +1,4 @@
-#' Spatial Accumulation of a Custom Diversity Metric
+#' Accumulate a custom diversity metric along a spatial order
 #'
 #' Accumulate any user-supplied diversity index along a spatial ordering of
 #' sites. At each accumulation step the cumulative community is passed to
@@ -72,7 +72,7 @@ spaccDiversity <- function(x, coords, fun, ...,
 
   if (!is.null(seed)) set.seed(seed)
 
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   site <- .resolve_coords(coords)
   coord_data <- site$coords
 

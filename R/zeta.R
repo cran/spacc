@@ -1,4 +1,4 @@
-#' Zeta Diversity
+#' Compute zeta diversity across orders k
 #'
 #' Compute zeta diversity — the mean number of species shared across k sites —
 #' for increasing orders of k. The zeta decline curve reveals community assembly
@@ -77,7 +77,7 @@ zetaDiversity <- function(x, coords,
 
   method <- match.arg(method)
   distance <- match.arg(distance)
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   pa <- (x > 0) * 1L
 
   n_sites <- nrow(pa)
@@ -98,12 +98,6 @@ zetaDiversity <- function(x, coords,
   # Clip orders to available sites
   orders <- orders[orders >= 1 & orders <= n_sites]
   if (length(orders) == 0) stop("No valid orders. Must be between 1 and n_sites.")
-
-  # Compute distance matrix if needed for knn
-  if (method == "knn" && is.null(dist_mat)) {
-    if (progress) cli_info("Computing distance matrix")
-    dist_mat <- cpp_distance_matrix(coord_data$x, coord_data$y, distance)
-  }
 
   if (!is.null(seed)) set.seed(seed)
 
@@ -131,7 +125,11 @@ zetaDiversity <- function(x, coords,
       if (method == "knn") {
         # Pick a random focal site, then its k-1 nearest neighbors
         focal <- sample.int(n_sites, 1)
-        neighbors <- order(dist_mat[focal, ])[seq_len(k)]  # includes focal
+        neighbors <- if (is.null(dist_mat)) {  # includes focal
+          cpp_nearest_sites(coord_data$x, coord_data$y, focal, k, distance)
+        } else {
+          order(dist_mat[focal, ])[seq_len(k)]
+        }
         sites_idx <- neighbors
       } else {
         # Random k sites

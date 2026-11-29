@@ -1,4 +1,4 @@
-#' Beta Distance-Decay
+#' Fit distance-decay models to pairwise beta dissimilarity
 #'
 #' Compute the distance-decay of community similarity by fitting models to
 #' pairwise beta dissimilarity as a function of geographic distance.
@@ -35,6 +35,10 @@
 #' - **Exponential**: \eqn{\beta = 1 - a \cdot e^{-b \cdot d}}
 #' - **Power**: \eqn{\beta = a \cdot d^b}
 #' - **Linear**: \eqn{\beta = a + b \cdot d}
+#'
+#' Each model is fitted by least squares to the dissimilarities of all pairs
+#' at positive distance, so the AIC values of the three models compare fits
+#' to the same data, as in `betapart::decay.model()`.
 #'
 #' The half-life (exponential model) is the distance at which similarity
 #' decays to half its initial value: \eqn{d_{1/2} = \ln(2) / b}.
@@ -73,7 +77,7 @@ betaDecay <- function(x,
   model <- match.arg(model)
   distance <- match.arg(distance)
 
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   pa <- (x > 0) * 1L
 
   # Handle coords
@@ -83,8 +87,7 @@ betaDecay <- function(x,
   } else {
     stopifnot("coords must have x and y columns" = all(c("x", "y") %in% names(coords)))
     coord_data <- coords
-    if (progress) cli_info("Computing distance matrix")
-    dist_mat <- cpp_distance_matrix(coord_data$x, coord_data$y, distance)
+    dist_mat <- NULL
   }
 
   stopifnot("x and coords must have same rows" = nrow(x) == nrow(coord_data))
@@ -101,42 +104,15 @@ betaDecay <- function(x,
   if (progress) cli_info(sprintf("Computing %s pairwise dissimilarities (%s)",
                                   format(n_pairs, big.mark = ","), index))
 
-  pair_dist <- numeric(n_pairs)
-  pair_beta <- numeric(n_pairs)
-  pair_i <- integer(n_pairs)
-  pair_j <- integer(n_pairs)
-  idx <- 0L
-
-  for (i in seq_len(n_sites - 1)) {
-    sp_i <- pa[i, ]
-    for (j in (i + 1):n_sites) {
-      idx <- idx + 1L
-      sp_j <- pa[j, ]
-
-      a <- sum(sp_i & sp_j)  # shared
-      b <- sum(sp_i & !sp_j) # only in i
-      c_count <- sum(!sp_i & sp_j) # only in j
-
-      if (index == "sorensen") {
-        denom <- 2 * a + b + c_count
-        pair_beta[idx] <- if (denom > 0) (b + c_count) / denom else 0
-      } else {
-        denom <- a + b + c_count
-        pair_beta[idx] <- if (denom > 0) (b + c_count) / denom else 0
-      }
-
-      pair_dist[idx] <- dist_mat[i, j]
-      pair_i[idx] <- i
-      pair_j[idx] <- j
-    }
-  }
-
-  pairs <- data.frame(
-    distance = pair_dist,
-    dissimilarity = pair_beta,
-    site_i = pair_i,
-    site_j = pair_j
-  )
+  # Every pair i < j: shared species a, species only in i (b) or only in j
+  # (c), dissimilarity (b + c) / (2a + b + c) (Sorensen) or / (a + b + c)
+  # (Jaccard), 0 for two empty sites
+  storage.mode(pa) <- "integer"
+  pairs <- as.data.frame(if (is.null(dist_mat)) {
+    cpp_pairwise_beta(pa, coord_data$x, coord_data$y, index == "jaccard", distance)
+  } else {
+    cpp_pairwise_beta_matrix(pa, dist_mat, index == "jaccard")
+  })
 
   # Fit models
   models_to_fit <- if (model == "all") c("exponential", "power", "linear") else model
@@ -195,7 +171,17 @@ betaDecay <- function(x,
 }
 
 
-# Fit a single decay model to pairwise data
+# Decay curves with their gradients in (a, b), which nls() uses in place of
+# numerical derivatives.
+.exp_decay <- function(d, a, b) cpp_decay_curve(d, a, b, power = FALSE)
+
+.power_decay <- function(d, a, b) cpp_decay_curve(d, a, b, power = TRUE)
+
+# Fit a single decay model to pairwise data. Every model is fitted by least
+# squares to the dissimilarities of all pairs at positive distance, so their
+# AIC values compare fits to the same data (as betapart::decay.model() does).
+# The nonlinear models start nls() from the compiled fit (cpp_decay_fit()),
+# so nls() only confirms convergence and builds the fit object.
 fit_decay_model <- function(pairs, model) {
   d <- pairs$distance
   beta <- pairs$dissimilarity
@@ -204,29 +190,34 @@ fit_decay_model <- function(pairs, model) {
   valid <- d > 0
   d <- d[valid]
   beta <- beta[valid]
+  control <- stats::nls.control(maxiter = 100, warnOnly = TRUE)
 
   if (model == "exponential") {
-    # beta = 1 - a * exp(-b * d)
+    start <- cpp_decay_fit(d, beta, power = FALSE, a0 = 1, b0 = 1 / stats::median(d))
     fit <- stats::nls(
-      beta ~ 1 - a * exp(-b * d),
-      start = list(a = 1, b = 1 / stats::median(d)),
-      control = stats::nls.control(maxiter = 100, warnOnly = TRUE),
+      beta ~ .exp_decay(d, a, b),
+      start = as.list(start),
+      control = control,
       algorithm = "port",
       lower = c(0, 0),
       upper = c(1, Inf)
     )
     cf <- stats::coef(fit)
-    return(list(fit = fit, a = cf["a"], b = cf["b"],
+    return(list(fit = fit, a = cf[["a"]], b = cf[["b"]],
                 aic = stats::AIC(fit)))
 
   } else if (model == "power") {
-    # log(beta) = log(a) + b * log(d)
-    # Only use pairs with beta > 0
-    pos <- beta > 0
-    if (sum(pos) < 3) return(NULL)
-    fit <- stats::lm(log(beta[pos]) ~ log(d[pos]))
+    if (sum(beta > 0) < 3) return(NULL)
+    start <- cpp_decay_fit(d, beta, power = TRUE)
+    fit <- stats::nls(
+      beta ~ .power_decay(d, a, b),
+      start = as.list(start),
+      control = control,
+      algorithm = "port",
+      lower = c(0, -Inf)
+    )
     cf <- stats::coef(fit)
-    return(list(fit = fit, a = exp(cf[1]), b = cf[2],
+    return(list(fit = fit, a = cf[["a"]], b = cf[["b"]],
                 aic = stats::AIC(fit)))
 
   } else if (model == "linear") {

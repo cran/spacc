@@ -167,11 +167,14 @@
   cpp_focal_order(coords$x, coords$y, coords$x, coords$y, distance, n_cores) + 1L
 }
 
-# Should the nearest-neighbour methods query a spatial tree instead of a
-# distance matrix? A supplied matrix (spacc_dist input, spatiotemporal
-# composite) is always used as given.
+# Should the nearest-neighbour methods query their index instead of
+# scanning? A supplied matrix (spacc_dist input, spatiotemporal composite) is
+# always used as given; a plain matrix is only a cache of the coordinate
+# distances and leaves the choice to `backend`. `auto` takes the index above
+# 500 sites, where it was as fast as the scan or faster for both methods and
+# both distances.
 .use_tree <- function(backend, n_sites, dist_mat) {
-  if (!is.null(dist_mat)) return(FALSE)
+  if (inherits(dist_mat, "spacc_dist")) return(FALSE)
   switch(backend,
     kdtree = TRUE,
     exact = FALSE,
@@ -180,15 +183,82 @@
   )
 }
 
+# Median of the positive distances between sites, the default Gaussian
+# bandwidth: of the entries of a supplied matrix, or from the coordinates
+# without building the matrix (the mean of its two middle order statistics).
+.median_positive_distance <- function(coords, dist_mat, distance, n_cores = 1L) {
+  if (!is.null(dist_mat)) return(stats::median(dist_mat[dist_mat > 0]))
+  middle <- cpp_positive_distance_middle(coords$x, coords$y, distance, n_cores)
+  if (middle[1] == 0 || anyNA(middle)) return(NA_real_)
+  mean(middle[2:3])
+}
+
+# Gaussian-weighted walks (0-based seeds), with distances from a supplied
+# matrix or from the coordinates. The walks read their uniform draws from R's
+# RNG stream in seed order; at most n_sites - 1 per walk are drawn ahead, in
+# chunks of walks, and the RNG state is then set to where the walks stopped
+# reading, so the stream continues exactly as after drawing one by one. An
+# RNG not yet seeded is seeded as its first draw would seed it.
+.gaussian_orders <- function(coords, dist_mat, distance, seeds0, sigma, n_cores,
+                             max_draws = 2^24) {
+  if (!exists(".Random.seed", envir = globalenv(), inherits = FALSE)) set.seed(NULL)
+  n_sites <- if (is.null(dist_mat)) nrow(coords) else nrow(dist_mat)
+  per_order <- max(n_sites - 1L, 0L)
+  chunk <- max(1L, floor(max_draws / max(per_order, 1L)))
+  starts <- seq.int(1L, length(seeds0), by = chunk)
+  orders <- lapply(starts, function(first) {
+    chunk_seeds <- seeds0[first:min(first + chunk - 1L, length(seeds0))]
+    state <- get(".Random.seed", envir = globalenv(), inherits = FALSE)
+    draws <- stats::runif(length(chunk_seeds) * per_order)
+    walked <- if (is.null(dist_mat)) {
+      cpp_gaussian_order(coords$x, coords$y, chunk_seeds, sigma, draws, distance, n_cores)
+    } else {
+      cpp_gaussian_matrix_order(dist_mat, chunk_seeds, sigma, draws, n_cores)
+    }
+    if (walked$draws_used < length(draws)) {
+      assign(".Random.seed", state, envir = globalenv())
+      stats::runif(walked$draws_used)
+    }
+    walked$orders
+  })
+  do.call(rbind, orders)
+}
+
+# Seed (or focal) sites of the orders: every site once, or n_seeds draws with
+# replacement from the seed pool.
+.draw_seed_sites <- function(n_sites, n_seeds, all_sites, seed_pool) {
+  if (all_sites) return(seq_len(n_sites))
+  pool <- if (is.null(seed_pool)) seq_len(n_sites) else seed_pool
+  pool[sample.int(length(pool), n_seeds, replace = TRUE)]
+}
+
+# Geometry in which the cone reads directions from the coordinates: bearings
+# on the sphere when the coordinates are longitude and latitude (haversine
+# distance, or a supplied matrix of haversine or geodesic distances), planar
+# angles otherwise.
+.direction_geometry <- function(distance, dist_mat) {
+  spherical <- distance == "haversine" ||
+    isTRUE(attr(dist_mat, "method") %in% c("haversine", "geodesic"))
+  if (spherical) "haversine" else "euclidean"
+}
+
 #' Site-visitation orders for an accumulation method
+#'
+#' A `dist_mat` of class `spacc_dist` is the user's distance and the one every
+#' method uses: `"knn"` then takes sites as focal points, `"kncn"` picks the
+#' site with the smallest sum of squared distances to the visited sites, and
+#' `"cone"` reads distances from the matrix and directions from `coords`. A
+#' plain matrix is a cache of the distances between `coords` under `distance`;
+#' it serves the methods that scan a matrix and leaves the others on `coords`.
 #'
 #' @param method One of `"knn"`, `"kncn"`, `"nn_walk"`, `"random"`,
 #'   `"gaussian"`, `"cone"`, `"collector"`.
-#' @param coords Data frame with `x` and `y` columns.
+#' @param coords Data frame with `x` and `y` columns; may be `NULL` when
+#'   `dist_mat` is given (not for `"cone"`).
 #' @param n_seeds Number of orders to draw (ignored when `all_sites = TRUE`).
 #' @param distance `"euclidean"` or `"haversine"`.
-#' @param dist_mat Optional precomputed site distance matrix. Methods that need
-#'   one compute it when `NULL`.
+#' @param dist_mat Optional site distance matrix, a `spacc_dist` object or a
+#'   plain cache (see above). Methods that need one compute it when `NULL`.
 #' @param focal_points,focal_domain Passed to `.knn_orders()` for `"knn"`.
 #' @param all_sites Use every site once as seed (or focus) instead of sampling.
 #' @param seed_pool Optional 1-based site indices from which seeds are drawn.
@@ -205,8 +275,26 @@
                                  seed_pool = NULL, backend = "auto",
                                  sigma = NULL, cone_width = pi / 4,
                                  n_cores = 1L) {
-  n_sites <- nrow(coords)
+  n_sites <- if (is.null(coords)) nrow(dist_mat) else nrow(coords)
   result <- list(focal_points = NULL, backend = NA_character_, sigma = NULL)
+  supplied <- inherits(dist_mat, "spacc_dist")
+
+  if (method == "knn" && supplied) {
+    if (!is.null(focal_points) || !is.null(focal_domain)) {
+      stop("`focal_points` and `focal_domain` need distances from arbitrary ",
+           "points, which a distance matrix does not hold; pass coordinates ",
+           "instead of a `spacc_dist` object to use them.", call. = FALSE)
+    }
+    focus <- .draw_seed_sites(n_sites, n_seeds, all_sites, seed_pool)
+    result$orders <- cpp_focal_matrix_order(dist_mat, focus - 1L, n_cores) + 1L
+    result$n_seeds <- length(focus)
+    if (!is.null(coords)) {
+      result$focal_points <- coords[focus, c("x", "y"), drop = FALSE]
+      rownames(result$focal_points) <- NULL
+    }
+    result$backend <- "fixed_focus"
+    return(result)
+  }
 
   if (method == "knn") {
     knn <- if (all_sites) {
@@ -228,32 +316,31 @@
     return(result)
   }
 
-  seeds <- if (all_sites) {
-    seq_len(n_sites)
-  } else {
-    pool <- if (is.null(seed_pool)) seq_len(n_sites) else seed_pool
-    pool[sample.int(length(pool), n_seeds, replace = TRUE)]
-  }
+  seeds <- .draw_seed_sites(n_sites, n_seeds, all_sites, seed_pool)
   seeds0 <- seeds - 1L
   n_orders <- length(seeds)
 
-  needs_matrix <- method == "gaussian" ||
-    (method == "nn_walk" && !.use_tree(backend, n_sites, dist_mat))
+  use_tree <- method %in% c("nn_walk", "kncn") &&
+    .use_tree(backend, n_sites, dist_mat)
+  needs_matrix <- method == "nn_walk" && !use_tree
   if (needs_matrix && is.null(dist_mat)) {
     dist_mat <- cpp_distance_matrix(coords$x, coords$y, distance)
   }
 
   orders <- switch(method,
-    nn_walk = if (.use_tree(backend, n_sites, dist_mat)) {
+    nn_walk = if (use_tree) {
       result$backend <- "kdtree"
       cpp_nn_walk_tree_order(coords$x, coords$y, seeds0, distance, n_cores)
     } else {
       result$backend <- "exact"
       cpp_nn_walk_order(dist_mat, seeds0, n_cores)
     },
-    kncn = if (.use_tree(backend, n_sites, dist_mat)) {
+    kncn = if (supplied) {
+      result$backend <- "exact"
+      cpp_kncn_matrix_order(dist_mat, seeds0, n_cores)
+    } else if (use_tree) {
       result$backend <- "kdtree"
-      cpp_kncn_tree_order(coords$x, coords$y, seeds0, distance, n_cores)
+      cpp_kncn_bound_order(coords$x, coords$y, seeds0, distance, n_cores)
     } else {
       result$backend <- "exact"
       cpp_kncn_order(coords$x, coords$y, seeds0, distance, n_cores)
@@ -261,12 +348,27 @@
     random = t(vapply(seq_len(n_orders), function(i) sample.int(n_sites) - 1L,
                       integer(n_sites))),
     gaussian = {
-      if (is.null(sigma)) sigma <- stats::median(dist_mat[dist_mat > 0])
+      if (is.null(sigma)) sigma <- .median_positive_distance(coords, dist_mat, distance, n_cores)
       result$sigma <- sigma
-      cpp_gaussian_order(dist_mat, seeds0, sigma)
+      .gaussian_orders(coords, dist_mat, distance, seeds0, sigma, n_cores)
     },
-    cone = cpp_cone_order(coords$x, coords$y, seeds0,
-                          stats::runif(n_orders, 0, 2 * pi), cone_width),
+    cone = {
+      if (is.null(coords)) {
+        stop("`method = \"cone\"` reads the direction of each site from its ",
+             "coordinates, and the distance matrix supplied carries none. ",
+             "Build it with `distances()`, which keeps the coordinates.",
+             call. = FALSE)
+      }
+      angles <- stats::runif(n_orders, 0, 2 * pi)
+      if (!supplied) {
+        cpp_cone_order(coords$x, coords$y, seeds0, angles, cone_width,
+                       distance, n_cores)
+      } else {
+        cpp_cone_matrix_order(dist_mat, coords$x, coords$y, seeds0, angles,
+                              cone_width, .direction_geometry(distance, dist_mat),
+                              n_cores)
+      }
+    },
     stop("Unknown accumulation method: ", method, call. = FALSE)
   )
 
@@ -280,13 +382,29 @@
   mat[cbind(seq_len(nrow(mat)), ncol(mat))]
 }
 
-# Per-site map values: run the method from every site once and keep the final
-# value of each curve. `compute(orders)` returns a named list of per-order
-# vectors (one element per mapped column).
-.site_map_values <- function(method, coords, distance, dist_mat, n_cores, compute) {
+# Check `map_k`, the number of accumulated sites a map value is read at.
+.check_map_k <- function(map_k, n_sites, min_k = 1L) {
+  if (is.null(map_k)) {
+    stop("`map = TRUE` needs `map_k`, the number of sites accumulated from each ",
+         "site before its value is read (the size of its neighbourhood).",
+         call. = FALSE)
+  }
+  if (!is.numeric(map_k) || length(map_k) != 1L || is.na(map_k) ||
+      map_k != round(map_k) || map_k < min_k || map_k > n_sites) {
+    stop(sprintf("`map_k` must be a whole number between %d and %d (the number of sites).",
+                 min_k, n_sites), call. = FALSE)
+  }
+  as.integer(map_k)
+}
+
+# Per-site map values: run the method from every site once and read each
+# curve at column `col`, the step at which the site's neighbourhood of
+# `map_k` sites is complete. `compute(orders)` returns a named list of curve
+# matrices (one row per starting site, one element per mapped column).
+.site_map_values <- function(method, coords, distance, dist_mat, n_cores, compute, col) {
   map_orders <- .accumulation_orders(method, coords, nrow(coords), distance,
                                      dist_mat, all_sites = TRUE, n_cores = n_cores)
-  values <- compute(map_orders$orders)
+  values <- lapply(compute(map_orders$orders), function(curves) curves[, col])
   cbind(
     data.frame(site_id = seq_len(nrow(coords)), x = coords$x, y = coords$y),
     as.data.frame(values, optional = TRUE)

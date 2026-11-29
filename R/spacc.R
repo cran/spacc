@@ -1,14 +1,17 @@
-#' Spatial Species Accumulation Curves
+#' Build spatial species accumulation curves
 #'
 #' Compute species accumulation curves using various spatial sampling methods
 #' with C++ backend for performance.
 #'
 #' @param x A site-by-species matrix (rows = sites, cols = species) with
 #'   presence/absence (0/1) or abundance data. Can also be a data.frame.
+#'   Missing values (`NA`) are an error: replace them by 0 where the species
+#'   was looked for and not found, or drop the sites that were not surveyed.
 #' @param coords Site coordinates. Can be:
 #'   - A data.frame with columns `x` and `y`
 #'   - An `sf` object with point geometries (CRS is preserved)
-#'   - A `spacc_dist` object from [distances()]
+#'   - A `spacc_dist` object from [distances()]. Its distances are then the
+#'     ones every method uses, in place of `distance` (see Details).
 #' @param n_seeds Integer. Number of random focal points or starting sites for
 #'   uncertainty quantification. Default 50.
 #' @param method Character. Accumulation method:
@@ -18,7 +21,9 @@
 #'     closest unvisited site)
 #'   - `"random"`: Random order (null model)
 #'   - `"gaussian"`: Probabilistic selection weighted by distance
-#'   - `"cone"`: Directional expansion within angular constraint
+#'   - `"cone"`: Directional expansion: sites whose direction from the seed
+#'     lies within `cone_width` of a random direction are added first, by
+#'     increasing distance, then the remaining sites
 #'   - `"collector"`: Sites in data order (no randomization, single curve)
 #' @param order Optional user-defined accumulation order(s). When supplied,
 #'   `method` is ignored and sites are accumulated in the given sequence(s)
@@ -28,7 +33,10 @@
 #'     produces a curve, treated like seeds for uncertainty quantification.
 #'   Each ordering must be a permutation of `seq_len(nrow(x))`. Cannot be
 #'   combined with `support` or `time`. Default `NULL`.
-#' @param distance Character. Distance method: `"euclidean"` or `"haversine"`.
+#' @param distance Character. Distance method: `"euclidean"` for projected
+#'   coordinates or `"haversine"` (great-circle distance in km) for longitude
+#'   in `x` and latitude in `y`. With `"haversine"`, the `"cone"` method reads
+#'   directions as great-circle bearings.
 #' @param support Optional. Spatial support for core/halo classification via
 #'   [areaOfEffect::aoe()]. Can be:
 #'   - `"auto"`: Auto-detect countries and run per-country accumulation,
@@ -43,19 +51,24 @@
 #'   be included in accumulation? Default `TRUE` (ecological boundary).
 #'   Set to `FALSE` for political/hard boundary.
 #' @param backend Character. Nearest-neighbor backend for `nn_walk` and `kncn`:
-#'   - `"auto"` (default): Uses exact (brute-force) for <=500 sites,
-#'     spatial tree for >500 sites.
-#'   - `"exact"`: Always use brute-force with precomputed distance matrix.
-#'   - `"kdtree"`: Always use spatial tree. Uses k-d tree (nanoflann) for
-#'     Euclidean distances and ball tree for haversine distances. Faster for
-#'     large datasets, no distance matrix needed.
-#'   A supplied distance matrix (`spacc_dist` coordinates or the
-#'   spatiotemporal composite built from `time`) is always used as given, so
-#'   those inputs take the exact backend.
+#'   - `"auto"` (default): Uses exact (brute-force) for <=500 sites, the
+#'     index for >500 sites.
+#'   - `"exact"`: Always scan all unvisited sites (`nn_walk` from a
+#'     precomputed distance matrix).
+#'   - `"kdtree"`: Always use the index, for Euclidean and haversine
+#'     distances. For `nn_walk` it is a ball tree from which visited sites
+#'     are removed; for `kncn` a heap of the unvisited sites' distances from
+#'     earlier centroids, of which only those the centroid's movement could
+#'     make the nearest are evaluated again. Faster for large datasets, no
+#'     distance matrix needed.
+#'   Both backends return the same orders. A supplied distance matrix
+#'   (`spacc_dist` coordinates or the spatiotemporal composite built from
+#'   `time`) is always used as given, so those inputs take the exact backend.
 #' @param sigma Numeric. Bandwidth for Gaussian method. Default auto-calculated.
 #' @param cone_width Numeric. Half-width in radians for cone method. Default pi/4.
 #' @param parallel Logical. Use parallel processing? Default `TRUE`.
-#' @param n_cores Integer. Number of cores. Default `NULL` uses `detectCores() - 1`.
+#' @param n_cores Integer. Number of threads the seeds are spread over.
+#'   Default `NULL` uses `detectCores() - 1`.
 #' @param progress Logical. Show progress bar? Default `TRUE`.
 #' @param groups Optional. A factor, character, or integer vector of length
 #'   `ncol(x)` assigning each species (column) to a group. When provided,
@@ -64,11 +77,15 @@
 #'   Useful for comparing native vs alien species, families, or any
 #'   categorical split. Default `NULL` (no grouping).
 #' @param time Optional. Numeric vector of length `nrow(x)` giving a temporal
-#'   coordinate for each site. When provided, a combined spatiotemporal distance
-#'   matrix is computed as `w_space * d_spatial + w_time * d_temporal` and used
-#'   for accumulation. Forces exact (brute-force) backend since spatial trees
-#'   cannot handle composite distances. Only supported for methods that use a
-#'   distance matrix: `"nn_walk"`, `"gaussian"`.
+#'   coordinate for each site. When provided, the space-time distance
+#'   `w_space * d_spatial + w_time * |t_i - t_j|` between sites replaces the
+#'   spatial distance for every method that orders sites by distance
+#'   (`"knn"`, `"kncn"`, `"nn_walk"`, `"gaussian"`, `"cone"`), exactly as a
+#'   `spacc_dist` input would (see Details). `d_spatial` is the supplied
+#'   `spacc_dist` matrix, or the `distance` between the coordinates. `"knn"`
+#'   then uses sites as focal points, since a continuous focal point has no
+#'   time, and `"cone"` reads directions from the coordinates. `"random"` and
+#'   `"collector"` never read a distance, so `time` is an error with them.
 #' @param w_space Numeric. Weight for spatial distance when `time` is provided.
 #'   Default 1.
 #' @param w_time Numeric. Weight for temporal distance when `time` is provided.
@@ -107,6 +124,20 @@
 #' Every method is a rule for ordering the sites; the species data are then
 #' accumulated along those orders. The `orders` element of the result lets the
 #' same traversals be reused, for example through the `order` argument.
+#'
+#' When `coords` is a `spacc_dist` object, or `time` is given, every method
+#' takes its distances from that matrix (the space-time distance under
+#' `time`), which only holds distances between sites:
+#' - `knn` uses sites as focal points (drawn with replacement) and ranks the
+#'   other sites by their distance from the focal site, so `focal_points` and
+#'   `focal_domain` are not available.
+#' - `kncn` adds the unvisited site with the smallest sum of squared distances
+#'   to the visited sites. For Euclidean distances this is the site nearest
+#'   their centroid, so the orders equal those computed from coordinates.
+#' - `cone` reads distances from the matrix and the direction of each site
+#'   from the coordinates stored in the object (great-circle bearings when the
+#'   matrix holds haversine or geodesic distances). A matrix without
+#'   coordinates has no directions, and `cone` stops with an error.
 #'
 #' @examples
 #' \donttest{
@@ -165,17 +196,15 @@ spacc <- function(x,
   if (!is.null(seed)) set.seed(seed)
   n_cores <- resolve_cores(n_cores, parallel)
 
-  x <- as.matrix(x)
-  if (!is.numeric(x)) {
-    stop("Species matrix must be numeric (presence/absence or abundance data)")
-  }
+  x <- .as_species_matrix(x)
 
   site <- .resolve_coords(coords)
   coord_data <- site$coords
   dist_mat <- site$dist_mat
+  n_located <- if (is.null(coord_data)) nrow(dist_mat) else nrow(coord_data)
 
   stopifnot(
-    "x and coords must have same number of rows" = nrow(x) == nrow(coord_data),
+    "x and coords must have same number of rows" = nrow(x) == n_located,
     "n_seeds must be positive integer" = n_seeds > 0
   )
 
@@ -185,6 +214,14 @@ spacc <- function(x,
     }
     if (!is.null(time)) {
       stop("`order` cannot be combined with `time`; user-defined orderings already fix the accumulation sequence.", call. = FALSE)
+    }
+  }
+  if (!is.null(time)) {
+    .check_time(time, w_space, w_time, n_located, method)
+    if (!is.null(focal_points) || !is.null(focal_domain)) {
+      stop("`focal_points` and `focal_domain` have no time coordinate, so they ",
+           "cannot be combined with `time`; with `time`, `knn` uses the sites ",
+           "as focal points.", call. = FALSE)
     }
   }
   if ((!is.null(focal_points) || !is.null(focal_domain)) && method != "knn") {
@@ -258,6 +295,8 @@ spacc <- function(x,
     kept <- .apply_support(support, coord_data, site$crs, distance, include_halo, progress)
     x <- x[kept$keep, , drop = FALSE]
     coord_data <- coord_data[kept$keep, , drop = FALSE]
+    if (!is.null(dist_mat)) dist_mat <- .subset_distances(dist_mat, kept$keep)
+    if (!is.null(time)) time <- time[kept$keep]
     seed_pool <- kept$core
     support_info <- list(
       aoe_result = kept$aoe_result,
@@ -270,21 +309,10 @@ spacc <- function(x,
 
   n_sites <- nrow(x)
 
-  # Spatiotemporal composite distance
   if (!is.null(time)) {
-    stopifnot(
-      "time must have length equal to nrow(x)" = length(time) == n_sites,
-      "time must be numeric" = is.numeric(time),
-      "w_space must be a positive number" = is.numeric(w_space) && length(w_space) == 1 && w_space > 0,
-      "w_time must be a positive number" = is.numeric(w_time) && length(w_time) == 1 && w_time > 0
-    )
-    if (!method %in% c("nn_walk", "gaussian")) {
-      stop(sprintf("Spatiotemporal accumulation (time argument) is only supported for methods 'nn_walk' and 'gaussian', not '%s'.", method),
-           call. = FALSE)
-    }
     if (progress) cli_info("Computing spatiotemporal distance matrix")
-    d_space <- cpp_distance_matrix(coord_data$x, coord_data$y, distance)
-    dist_mat <- w_space * d_space + w_time * abs(outer(time, time, `-`))
+    dist_mat <- .spacetime_distances(time, coord_data, dist_mat, distance,
+                                     w_space, w_time)
   }
 
   species_pa <- (x > 0) * 1L
@@ -318,6 +346,29 @@ spacc <- function(x,
              cone_width = if (method == "cone") cone_width else NULL,
              time = time, w_space = w_space, w_time = w_time,
              support = support_info, call = call)
+}
+
+
+# Site-by-species input as a numeric matrix. A missing entry is an error: it
+# may stand for an absence or for a site that was not surveyed, and only the
+# user knows which.
+.as_species_matrix <- function(x) {
+  x <- as.matrix(x)
+  if (!is.numeric(x)) {
+    stop("Species matrix must be numeric (presence/absence or abundance data)",
+         call. = FALSE)
+  }
+  if (anyNA(x)) {
+    missing <- is.na(x)
+    stop(sprintf(paste0(
+      "Species matrix has %d missing value%s (NA) in %d site%s. Replace NA by 0 ",
+      "where the species was looked for and not found, or drop the sites that ",
+      "were not surveyed."),
+      sum(missing), if (sum(missing) == 1L) "" else "s",
+      sum(rowSums(missing) > 0), if (sum(rowSums(missing) > 0) == 1L) "" else "s"),
+      call. = FALSE)
+  }
+  x
 }
 
 
@@ -373,6 +424,62 @@ spacc <- function(x,
   }
 
   list(keep = keep, core = which(keep %in% core_ids), aoe_result = aoe_result)
+}
+
+
+# Rows and columns `keep` of a site distance matrix, with the coordinates of a
+# spacc_dist object subset alike.
+.subset_distances <- function(dist_mat, keep) {
+  sub <- unclass(dist_mat)[keep, keep, drop = FALSE]
+  attributes(sub) <- c(attributes(sub)[c("dim", "dimnames")],
+                       attributes(dist_mat)[setdiff(names(attributes(dist_mat)),
+                                                    c("dim", "dimnames"))])
+  coords <- attr(dist_mat, "coords")
+  if (!is.null(coords)) attr(sub, "coords") <- coords[keep, , drop = FALSE]
+  attr(sub, "sf_geometry") <- NULL
+  sub
+}
+
+
+# Methods that order sites by their distances, and so read a space-time
+# distance. `random` and `collector` never look at a distance.
+.time_methods <- c("knn", "kncn", "nn_walk", "gaussian", "cone")
+
+.check_time <- function(time, w_space, w_time, n_sites, method) {
+  stopifnot(
+    "time must have length equal to nrow(x)" = length(time) == n_sites,
+    "time must be numeric" = is.numeric(time),
+    "time must be finite" = all(is.finite(time)),
+    "w_space must be a positive number" = is.numeric(w_space) && length(w_space) == 1 && w_space > 0,
+    "w_time must be a positive number" = is.numeric(w_time) && length(w_time) == 1 && w_time > 0
+  )
+  if (!method %in% .time_methods) {
+    stop(sprintf(paste0(
+      "`time` has no effect with method = \"%s\": it orders sites without ",
+      "reading any distance. Use one of %s."),
+      method, paste0("\"", .time_methods, "\"", collapse = ", ")), call. = FALSE)
+  }
+}
+
+
+# Space-time distance w_space * d_space + w_time * |t_i - t_j| between sites,
+# returned as a spacc_dist object so that every method orders sites by it.
+# The spatial part is the supplied matrix when there is one, else the
+# `distance` between the coordinates; the coordinates are kept for the
+# directions of `cone`.
+.spacetime_distances <- function(time, coords, dist_mat, distance, w_space, w_time) {
+  supplied <- inherits(dist_mat, "spacc_dist")
+  d_space <- if (supplied) unclass(dist_mat) else
+    cpp_distance_matrix(coords$x, coords$y, distance)
+  composite <- w_space * d_space + w_time * abs(outer(time, time, `-`))
+  attributes(composite) <- list(dim = dim(composite))
+  structure(
+    composite,
+    coords = coords,
+    method = if (supplied) attr(dist_mat, "method") else distance,
+    crs = if (supplied) attr(dist_mat, "crs") else NA,
+    class = c("spacc_dist", "matrix", "array")
+  )
 }
 
 
@@ -455,7 +562,7 @@ spacc <- function(x,
 }
 
 
-#' Wavefront Expansion Accumulation
+#' Accumulate species within an expanding radius
 #'
 #' Accumulate species within an expanding radius from seed points.
 #' Models invasion spread from introduction points.
@@ -502,16 +609,13 @@ spaccWavefront <- function(x,
 
   if (!is.null(seed)) set.seed(seed)
 
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   site <- .resolve_coords(coords)
   coord_data <- site$coords
   dist_mat <- site$dist_mat
-  if (is.null(dist_mat)) {
-    dist_mat <- cpp_distance_matrix(coord_data$x, coord_data$y, distance)
-  }
 
   n_sites <- nrow(x)
-  if (is.null(dr)) dr <- max(dist_mat) / n_steps
+  if (is.null(dr)) dr <- .max_site_distance(coord_data, dist_mat, distance) / n_steps
   radius <- r0 + (seq_len(n_steps) - 1) * dr
 
   species_pa <- (x > 0) * 1L
@@ -520,7 +624,7 @@ spaccWavefront <- function(x,
   if (progress) cli_info(sprintf("Running wavefront expansion (%d seeds, %d steps)", n_seeds, n_steps))
 
   seeds <- sample.int(n_sites, n_seeds, replace = TRUE)
-  result <- cpp_radius_parallel(species_pa, dist_mat, seeds - 1L, radius)
+  result <- .radius_curves(species_pa, coord_data, dist_mat, distance, seeds, radius)
 
   if (progress) cli_success("Done")
 
@@ -541,6 +645,23 @@ spaccWavefront <- function(x,
     ),
     class = "spacc_wavefront"
   )
+}
+
+
+# Largest distance between two sites: from a supplied distance matrix, or
+# from the coordinates without building one.
+.max_site_distance <- function(coord_data, dist_mat, distance) {
+  if (!is.null(dist_mat)) return(max(dist_mat))
+  cpp_max_site_distance(coord_data$x, coord_data$y, distance)
+}
+
+# Richness and site count within each radius of each seed (1-based), with
+# distances from a supplied matrix or from the coordinates.
+.radius_curves <- function(species_pa, coord_data, dist_mat, distance, seeds, radii) {
+  if (!is.null(dist_mat)) {
+    return(cpp_radius_matrix_parallel(species_pa, dist_mat, seeds - 1L, radii))
+  }
+  cpp_radius_parallel(species_pa, coord_data$x, coord_data$y, seeds - 1L, radii, distance)
 }
 
 
@@ -580,7 +701,7 @@ plot.spacc_wavefront <- function(x, ci = TRUE, ci_alpha = 0.3,
 }
 
 
-#' Distance-Decay Analysis
+#' Count species within growing distances of focal points
 #'
 #' Analyze how species richness changes with distance from focal points.
 #'
@@ -614,17 +735,15 @@ distanceDecay <- function(x,
 
   if (!is.null(seed)) set.seed(seed)
 
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   site <- .resolve_coords(coords)
   coord_data <- site$coords
   dist_mat <- site$dist_mat
-  if (is.null(dist_mat)) {
-    dist_mat <- cpp_distance_matrix(coord_data$x, coord_data$y, distance)
-  }
 
   n_sites <- nrow(x)
   if (is.null(breaks)) {
-    breaks <- seq(0, max(dist_mat), length.out = 51)[-1]  # exclude 0
+    breaks <- seq(0, .max_site_distance(coord_data, dist_mat, distance),
+                  length.out = 51)[-1]  # exclude 0
   }
 
   species_pa <- (x > 0) * 1L
@@ -633,7 +752,7 @@ distanceDecay <- function(x,
   if (progress) cli_info(sprintf("Computing distance-decay (%d seeds, %d distances)", n_seeds, length(breaks)))
 
   seeds <- sample.int(n_sites, n_seeds, replace = TRUE)
-  curves <- cpp_radius_parallel(species_pa, dist_mat, seeds - 1L, breaks)$curves
+  curves <- .radius_curves(species_pa, coord_data, dist_mat, distance, seeds, breaks)$curves
 
   if (progress) cli_success("Done")
 

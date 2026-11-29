@@ -1,3 +1,181 @@
+# spacc 1.0.0
+
+## Performance
+
+- `arc()` computes its point estimate faster; the estimator is the same. On
+  2,500 grid cells of GBIF occurrence records (55 km cells, five taxonomic
+  groups) the mean time of `arc(x, n_boot = 0, parallel = FALSE)` fell from
+  22.0 ms to 0.60 ms. By the number of records of species seen at most `K`
+  times: 1.5 to 0.15 ms for 3 to 10 records, 4.5 to 0.28 ms for 11 to 100,
+  33 to 0.86 ms for 101 to 1,000 and 92 to 1.9 ms above 1,000. The bootstrap
+  interval (`n_boot = 2000`, one core) of a sample with 337 species took 7 s
+  instead of 58 s; its 2,000 refits fell from about 55 s to 1.6 s, and the
+  penalty fits of the Poisson mixture (about 4 s) are unchanged.
+- Accumulation kernels read only the species present at each site, and Hill
+  numbers, coverage and the presence-only phylogenetic and functional metrics
+  are updated per added species instead of recomputed over all species. At
+  50,000 sites (500 species, 50 seeds, one thread): `spacc(method = "knn")`
+  6.0 s to 0.42 s, `spaccHill()` 31 s to 1.8 s, `spaccCoverage()` 10 s to
+  0.36 s, `spaccPhylo()` 284 s to 2.7 s. Hill numbers agree with the previous
+  version to about 2e-14 (relative, summation order); all other outputs are
+  identical.
+- `spaccWavefront()`, `distanceDecay()`, taxonomic `spaccBeta()`,
+  `zetaDiversity()`, `betaDecay()` and the Gaussian method no longer build an
+  n x n distance matrix from coordinates; distances are evaluated from the
+  coordinates with the same rounding. `spaccBeta()` at 50,000 sites: 26.5 s
+  and 19 GB to 0.48 s and 0.3 GB, identical results.
+- The Gaussian method runs in parallel over seeds and reproduces the serial
+  orders and random-number stream exactly (10,000 sites, 16 threads: 350 s to
+  12 s).
+- Nearest-neighbour searches under haversine distance run the ball tree on
+  unit vectors and decide among the chord-nearest candidates with the
+  haversine formula (`kncn`, 50,000 sites, one thread: 570 s to 28 s); orders
+  are unchanged.
+- The Gaussian method evaluates its weights with an inline exponential
+  (Cephes coefficients, relative error about 3e-16) instead of the C
+  library's (10,000 sites, 10 seeds, one thread: 36 s to 6.8 s); orders and
+  the random-number stream are unchanged in all tested cases, including
+  bandwidths small enough for weights to underflow.
+- `kncn` above the tree threshold no longer queries the ball tree. The
+  centroid moves little per step, so each unvisited site keeps its distance
+  from an earlier centroid, and by the triangle inequality only the sites
+  that the centroid's movement since then could make the nearest are
+  evaluated again (about 15 per step at 50,000 uniformly scattered sites).
+  20,000 sites, 4 seeds, one thread: Euclidean 0.36 s to 0.08 s, haversine
+  0.67 s to 0.23 s; orders are unchanged.
+- `betaDecay()` fits the exponential and power models by compiled
+  Levenberg-Marquardt steps and starts `nls()` at that solution, which then
+  converges in one or two iterations; the curves and gradients `nls()`
+  evaluates are compiled too (2,000 sites: 8.2 s to 2.3 s).
+- The curveball, independent swap, spatial swap and torus null models of
+  `ses()` are compiled code drawing the same random numbers as before (1,000
+  sites, curveball: 65 s to 1.1 s).
+- What changed in the `arc()` computation:
+  - Each curve is fitted by Newton steps with the exact Hessian, with
+    Levenberg-Marquardt steps where the Hessian is not positive definite,
+    starting from the fit to the previous curve portion. Several starting
+    values are tried for the first portion only, on 100 of its points.
+  - The events of the weight flow (a weight reaching a bound, a bound weight
+    released) are located as the first sign change of a sum of exponentials;
+    0.11.0 scanned a grid of 920 times and bisected.
+  - The exponential and the normal tail are evaluated inline (Cephes
+    coefficients; Cody 1969).
+  - The rate curve is differenced term by term, without subtracting two
+    nearly equal sums.
+
+## Bug fixes
+
+- `betaDecay()` fitted the power model to `log(beta)` of the pairs with
+  `beta > 0` and compared its AIC with the AIC of the other models, fitted
+  to `beta` of all pairs, so the power model could not be selected. All
+  three models are now fitted by least squares to `beta` of all pairs at
+  positive distance, as `betapart::decay.model()` does; `fits$power` is an
+  `nls` fit.
+- `spaccEndemism(map = TRUE)` gave every site total richness. Per-site values
+  are now endemism richness (Kier et al. 2009): each species contributes
+  `1 / (number of sites it occupies)`, so the map sums to total richness.
+- `sfar()` implements the species-fragmented area relationship of Hanski et
+  al. (2013), `S = c A^z exp(-b / lambda)` with `lambda` the
+  metapopulation capacity of the accumulated fragments. The old fit used the
+  number of fragments capped at the number of patches. New arguments
+  `dispersal` and `scaling`; the coefficient is `b` (was `f`); the unused
+  `model` argument is gone.
+- `sesars()` sums effort along each seed's accumulation order (it summed
+  effort in increasing order of effort). Citation corrected to de la Sancha &
+  Boyle (2019, PLOS ONE); Azovsky (2011) added.
+- `ses()` p-values: two-sided `(b + 1) / (n + 1)` (Phipson & Smyth 2010) with
+  ties counted in both tails; a step where all null curves equal the observed
+  one now gets p = 1. Code and help agree.
+- Phylogenetic beta in `spaccBeta(tree = )` partitions shared and unique branch
+  length (Leprieur et al. 2012) and matches `betapart::phylo.beta.pair()`;
+  complete turnover scored 0 before. Non-ultrametric distance matrices and
+  unrooted trees are rejected.
+- Functional beta partitions shared and unique trait volume (Villéger et al.
+  2013) on the range-box FRic; the trait weight was skipped when no species
+  were shared. The FRic help describes the range product it computes.
+- `interpolateCoverage()`, `extrapolateCoverage()` and `spaccHillCoverage()`
+  rarefy the first site's individuals for targets below its coverage (they
+  returned the first site's richness); matches `iNEXT::estimateD()`. Chao-Jost
+  coverage with no doubletons uses the iNEXT form.
+- `extrapolateCoverage()` prints distinct labels for targets such as 0.99 and
+  0.999.
+- Intervals: `bootstrap_richness()` uses the Smith & van Belle (1984)
+  variance (equal to `vegan::specpool()`), and loses `n_boot`; `rarefy()`
+  bootstraps from the estimated assemblage (Chao et al. 2014); `mao_tau()` uses
+  Colwell et al. (2004) Eq. 6 (equal to `vegan::specaccum(conditioned =
+  FALSE)`), so no bound falls below zero.
+- Standard errors: `chao1()` (coefficient 1/2 on the r² term, Chao 1987; equals
+  iNEXT), `jackknife()` both orders (Burnham & Overton; equal to SpadeR),
+  `ace()` (Chao & Lee delta method), `iChao1()` and `iChao2()` (delta method).
+  `iChao2()` gains the missing `(t - 3)` factors.
+- `diversityPartition()` builds gamma with the same site weights as alpha and
+  uses `w^q` weights for unequal alpha weights (Jost 2007).
+- The tree backend no longer slows down for `kncn`: one ball tree for Euclidean
+  and haversine removes visited sites (5,000 sites, 50 seeds: 37 s to 0.03 s).
+  Tree and exact backends return identical orders. nanoflann is no longer
+  bundled.
+- `n_cores` caps the number of threads (it switched only between serial and
+  all threads).
+- A `spacc_dist` matrix is the distance of every order, including `knn`,
+  `kncn` and `cone` (they used coordinates). `cone` with haversine distances
+  uses great-circle bearings.
+- `compare(method = "bootstrap")` returns a bootstrap p-value (Efron &
+  Tibshirani 1993, Algorithm 16.2) and the percentile interval of the area
+  difference (`auc_diff_ci`); it returned 0.05 or 0.5. Permutation p-values use
+  `(1 + b) / (n + 1)` and are never 0.
+- `plot(show_seeds = TRUE)` drew lines mixing values from different seeds.
+- `map = TRUE` in `spaccHill()`, `spaccCoverage()`, `spaccBeta()`,
+  `spaccPhylo()` and `spaccFunc()` stored the last value of each site's
+  curve, where every site has been accumulated, so the map was the same at
+  every site (beta: the step that added the farthest site). The map now
+  holds each site's value for its neighbourhood of `map_k` sites (beta: the
+  first `map_k - 1` sites against the `map_k`-th). `map_k` is required with
+  `map = TRUE`; `spaccCoverage()` map columns are named `coverage`,
+  `richness` and `individuals` (were `final_*`).
+- `spacc(support = )` subsets a `spacc_dist` matrix and the `time` vector
+  together with the sites; both failed before.
+- `spaccBeta()` computes its orders exactly as `spacc()` does (the tree
+  backend above the size threshold) and returns them as `orders`.
+- `ses()` works on `spaccBeta()` objects (every permutation failed), and the
+  null curves keep `time`, `w_space`, `w_time`, `sigma` and `cone_width` of
+  the observed curve.
+- Results no longer depend on the number of threads: worker threads run in
+  the caller's floating-point environment. On Windows, parallel log/exp-based
+  results (Hill numbers at q = 1, `arc()` bootstrap refits) differed from
+  serial ones in the last digits.
+- Citations checked against the sources: `compare(method = "bootstrap")` is
+  the two-sided form of Efron & Tibshirani (1993, Algorithm 16.2); exact
+  equation and page references for the permutation p-values (Davison &
+  Hinkley 1997), the Jost (2007) weights and the great-circle bearing (Snyder
+  1987).
+
+## Behaviour changes
+
+- Missing values in a species matrix are an error in every function that takes
+  one (they were counted as absences).
+- `sfar()` requires `dispersal`, the mean dispersal distance of the taxon,
+  taken from independent data as in Hanski et al. (2013); the fitted `b`
+  depends strongly on it and no source gives a general value.
+- `spacc(time = )` works with `"knn"`, `"kncn"`, `"nn_walk"`, `"gaussian"`
+  and `"cone"`: the space-time distance is used like a `spacc_dist` matrix,
+  and a `spacc_dist` input supplies its spatial part. `"random"` and
+  `"collector"` read no distance and give an error with `time`, as do
+  `focal_points`.
+
+## Numerical differences from 0.11.0
+
+- Estimates differ from 0.11.0 by a median of 3e-10 (relative). Among 3,296
+  test count vectors whose estimate is below 1000 times the observed richness
+  the largest difference is 3.1e-6: there the new estimate agrees to 3e-10
+  with the same fits run in extended precision to the end of their descent,
+  and 0.11.0 had stopped a fit early. Over all 3,296 the new estimates are
+  within 1.6e-9 of the extended-precision values, those of 0.11.0 within
+  3.1e-6. The inputs for which no estimate can be computed are the same.
+- When every species is seen exactly once the rate curve is constant and the
+  least-squares fits have no minimum. `arc()` returned a number tens of orders
+  of magnitude above the observed richness for such input and still does, but
+  not the same number.
+
 # spacc 0.11.0
 
 ## New features

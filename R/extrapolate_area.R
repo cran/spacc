@@ -80,7 +80,7 @@
 }
 
 
-#' Extrapolate Richness to a Larger Area (Ugland T-S Curve)
+#' Extrapolate richness to a larger area (Ugland T-S curve)
 #'
 #' Estimate species richness for a spatial extent larger than the one sampled,
 #' using the total-species (T-S) curve of Ugland, Gray & Ellingsen (2003).
@@ -152,7 +152,7 @@ extrapolateArea <- function(x, coords,
   model <- match.arg(model)
   if (!is.null(seed)) set.seed(seed)
 
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   pa <- (x > 0) * 1L
   coords <- as.matrix(coords[, 1:2])
   cx <- as.numeric(coords[, 1]); cy <- as.numeric(coords[, 2])

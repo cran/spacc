@@ -1,4 +1,4 @@
-#' Analytical Accumulation Methods
+#' Compute expected accumulation curves analytically
 #'
 #' These methods compute expected species accumulation without simulation.
 #' They are faster but don't provide spatial information.
@@ -8,7 +8,7 @@
 NULL
 
 
-#' Coleman Expected Accumulation
+#' Compute the Coleman expected accumulation curve
 #'
 #' Compute the expected species accumulation curve using the Coleman method
 #' (Coleman et al. 1982). This is an analytical formula, no simulation needed.
@@ -22,7 +22,7 @@ NULL
 #'
 #' @export
 coleman <- function(x) {
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   x <- (x > 0) * 1  # presence/absence
 
   n_sites <- nrow(x)
@@ -56,7 +56,7 @@ coleman <- function(x) {
 }
 
 
-#' Exact (Mao Tau) Expected Accumulation
+#' Compute the exact (Mao Tau) expected accumulation curve
 #'
 #' Compute the expected species accumulation curve using sample-based
 #' rarefaction (Mao Tau estimator). This is analytically identical to
@@ -65,13 +65,25 @@ coleman <- function(x) {
 #' @param x A site-by-species matrix (presence/absence or abundance).
 #' @return A data.frame with columns: sites, expected, sd, lower, upper
 #'
+#' @details
+#' The expected richness of \eqn{h} of the \eqn{H} sites is
+#' \eqn{\tau(h) = \sum_i (1 - \alpha_{ih})}, where \eqn{\alpha_{ih}} is the
+#' probability that none of the \eqn{h} sites holds species \eqn{i}. The
+#' standard deviation is the unconditional one of Colwell et al. (2004, Eq. 6),
+#' \deqn{\sigma^2(h) = \sum_i (1 - \alpha_{ih})^2 - \frac{\tau(h)^2}{\tilde{S}},}
+#' with \eqn{\tilde{S}} the Chao2 estimate of total richness ([chao2()]). It
+#' treats the \eqn{H} sites as a sample of a larger assemblage, so it does
+#' not fall to 0 at \eqn{h = H}, and `vegan::specaccum(method = "exact",
+#' conditioned = FALSE, gamma = "chao")` gives the same values. `lower` and
+#' `upper` are \eqn{\tau(h) \pm 1.96 \sigma(h)}.
+#'
 #' @references
 #' Colwell, R.K., Mao, C.X. & Chang, J. (2004). Interpolating, extrapolating,
 #' and comparing incidence-based species accumulation curves. Ecology, 85, 2717-2727.
 #'
 #' @export
 mao_tau <- function(x) {
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   x <- (x > 0) * 1  # presence/absence
 
   n_sites <- nrow(x)
@@ -82,6 +94,9 @@ mao_tau <- function(x) {
   freq <- freq[freq > 0]  # remove absent species
   S_obs <- length(freq)
 
+  # Total richness the sites are a sample of (Chao2), for the variance
+  S_total <- .chao2_from_freq(freq, n_sites)$estimate
+
   expected <- numeric(n_sites)
   variance <- numeric(n_sites)
 
@@ -91,32 +106,11 @@ mao_tau <- function(x) {
     probs <- 1 - exp(lchoose(n_sites - freq, n) - lchoose(n_sites, n))
     expected[n] <- sum(probs)
 
-    # Variance (Colwell et al. 2004, eq. 6)
-    if (n < n_sites) {
-      cov_sum <- 0
-      for (i in seq_along(freq)) {
-        for (j in seq_along(freq)) {
-          if (i != j) {
-            # Covariance term
-            pi <- 1 - exp(lchoose(n_sites - freq[i], n) - lchoose(n_sites, n))
-            pj <- 1 - exp(lchoose(n_sites - freq[j], n) - lchoose(n_sites, n))
-            pij <- 1 - exp(lchoose(n_sites - freq[i], n) - lchoose(n_sites, n)) -
-                       exp(lchoose(n_sites - freq[j], n) - lchoose(n_sites, n)) +
-                       exp(lchoose(n_sites - freq[i] - freq[j], n) - lchoose(n_sites, n))
-            pij <- max(0, min(1, pij))  # bound to [0,1]
-            cov_sum <- cov_sum + (pij - pi * pj)
-          }
-        }
-      }
-      var_terms <- probs * (1 - probs)
-      variance[n] <- sum(var_terms) + cov_sum
-    } else {
-      variance[n] <- 0
-    }
+    # Unconditional variance (Colwell et al. 2004, eq. 6)
+    variance[n] <- sum(probs^2) - expected[n]^2 / S_total
   }
 
-  variance[variance < 0] <- 0
-  sd_vals <- sqrt(variance)
+  sd_vals <- sqrt(pmax(variance, 0))
 
   data.frame(
     sites = 1:n_sites,
@@ -128,7 +122,7 @@ mao_tau <- function(x) {
 }
 
 
-#' Collector's Curve
+#' Compute the collector's curve in data order
 #'
 #' Compute the species accumulation curve in the order sites appear
 #' in the data (no randomization). Useful for understanding how data
@@ -139,7 +133,7 @@ mao_tau <- function(x) {
 #'
 #' @export
 collector <- function(x) {
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   x <- (x > 0) * 1
 
   n_sites <- nrow(x)
@@ -158,7 +152,7 @@ collector <- function(x) {
 }
 
 
-#' Spatially-Constrained Rarefaction
+#' Rarefy with distance-weighted site sampling
 #'
 #' Compute expected species richness accounting for spatial autocorrelation
 #' (Chiarucci et al. 2009). Uses distance-weighted sampling probabilities.
@@ -177,7 +171,7 @@ collector <- function(x) {
 #'
 #' @export
 spatialRarefaction <- function(x, coords, n_perm = 100, bandwidth = NULL) {
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   x <- (x > 0) * 1L
 
   n_sites <- nrow(x)

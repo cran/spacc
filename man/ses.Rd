@@ -2,7 +2,7 @@
 % Please edit documentation in R/ses.R
 \name{ses}
 \alias{ses}
-\title{Standardized Effect Size (SES) via Null Models}
+\title{Compute standardized effect sizes (SES) against null models}
 \usage{
 ses(
   x,
@@ -88,10 +88,26 @@ null model algorithms and works with most spacc output classes.
 SES is computed as:
 \deqn{SES = \frac{observed - \bar{null}}{sd_{null}}}
 
-A two-tailed p-value is calculated as the proportion of null values at
-least as extreme as the observed value:
-\deqn{p = \frac{2 \cdot \min(r, n_{perm} + 1 - r)}{n_{perm} + 1}}
-where \eqn{r} is the rank of the observed value among null values.
+The two-tailed permutation p-value doubles the smaller of the two
+one-tailed p-values \eqn{(b + 1)/(n_{perm} + 1)}, each counted with the
+observed value included among the permutations (Phipson & Smyth 2010,
+Sections 4 and 5):
+\deqn{p = \min\left(1, \frac{2 \cdot (\min(b_{\le}, b_{\ge}) + 1)}{n_{perm} + 1}\right)}
+where \eqn{b_{\le}} is the number of null values at or below the observed
+value and \eqn{b_{\ge}} the number at or above it. A null value equal to
+the observed one counts in both tails, so an observed value that every
+null value equals has \eqn{p = 1}. The smallest attainable p-value is
+\eqn{2 / (n_{perm} + 1)}. Permutations on which the analysis fails are
+dropped, and \eqn{n_{perm}} is then the number of valid ones (\code{n_valid}).
+
+Under the null hypothesis the observed value is equally likely to take
+any of the \eqn{n_{perm} + 1} ranks, and this p-value is exactly the
+probability of a rank at least as far into either tail, so a test at
+level \eqn{\alpha} rejects with probability at most \eqn{\alpha}.
+\code{vegan::oecosimu()} computes \eqn{(2 \min(b_{\le}, b_{\ge}) + 1)/(n_{perm} + 1)},
+which is smaller by \eqn{1/(n_{perm} + 1)}: with 99 permutations its
+smallest value is 0.01, which a null observation reaches with probability
+0.02.
 
 \strong{Null model algorithms:}
 \itemize{
@@ -131,6 +147,11 @@ print(result)
 \references{
 Gotelli, N.J. (2000). Null model analysis of species co-occurrence patterns.
 Ecology, 81, 2606-2621.
+
+Phipson, B. & Smyth, G.K. (2010). Permutation p-values should never be
+zero: calculating exact p-values when permutations are randomly drawn.
+Statistical Applications in Genetics and Molecular Biology, 9(1).
+\doi{10.2202/1544-6115.1585}
 
 Strona, G., Nappo, D., Boccacci, F., Fattorini, S. & San-Miguel-Ayanz, J.
 (2014). A fast and unbiased procedure to randomize ecological binary

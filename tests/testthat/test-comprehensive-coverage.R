@@ -527,7 +527,7 @@ test_that("spaccHill with map=TRUE stores site_values", {
   species <- matrix(rpois(15 * 8, 2), nrow = 15)
 
   result <- spaccHill(species, coords, q = c(0, 1), n_seeds = 3,
-                      map = TRUE,
+                      map = TRUE, map_k = 3,
                       parallel = FALSE, progress = FALSE, seed = 1)
 
   expect_s3_class(result, "spacc_hill")
@@ -548,7 +548,7 @@ test_that("spaccCoverage with map=TRUE stores site_values", {
   species <- matrix(rpois(15 * 8, 3), nrow = 15)
 
   result <- spaccCoverage(species, coords, n_seeds = 3,
-                          map = TRUE,
+                          map = TRUE, map_k = 3,
                           parallel = FALSE, progress = FALSE, seed = 1)
 
   expect_s3_class(result, "spacc_coverage")
@@ -616,9 +616,9 @@ test_that("spaccBeta phylogenetic with spacc_dist coords", {
   coords <- data.frame(x = runif(15), y = runif(15))
   species <- matrix(rbinom(15 * 8, 1, 0.3), nrow = 15)
 
-  phylo_dist <- matrix(runif(8 * 8), nrow = 8)
-  phylo_dist <- (phylo_dist + t(phylo_dist)) / 2
-  diag(phylo_dist) <- 0
+  skip_if_not_installed("ape")
+  # tip distances of a dated tree: an ultrametric matrix
+  phylo_dist <- as.matrix(cophenetic(hclust(dist(matrix(rnorm(8 * 2), 8)), "average")))
 
   d <- distances(coords)
   result <- spaccBeta(species, d, tree = phylo_dist, n_seeds = 3,
@@ -693,7 +693,7 @@ test_that("sfar print shows fragmentation interpretation", {
                parallel = FALSE, progress = FALSE, seed = 1)
   patches <- rep(1:4, each = 5)
 
-  result <- sfar(sac, patches)
+  result <- sfar(sac, patches, dispersal = 0.2)
 
   expect_output(print(result), "SFAR")
 })

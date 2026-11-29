@@ -1,4 +1,4 @@
-#' Spatial Phylogenetic Diversity Accumulation
+#' Accumulate phylogenetic diversity along a spatial order
 #'
 #' Compute spatial accumulation of phylogenetic diversity metrics (MPD, MNTD, PD).
 #'
@@ -26,8 +26,13 @@
 #' @param progress Logical. Show progress? Default `TRUE`.
 #' @param seed Integer. Random seed.
 #' @param map Logical. If `TRUE`, run accumulation from every site as seed
-#'   and store per-site final values for spatial mapping. Enables
+#'   and store per-site values at `map_k` sites for spatial mapping. Enables
 #'   [as_sf()] and `plot(type = "map")`. Default `FALSE`.
+#' @param map_k Integer. With `map = TRUE`, the number of sites accumulated
+#'   from each site before its value is read: the map shows each metric for
+#'   the site's neighbourhood of `map_k` sites. Required with `map = TRUE`;
+#'   `map_k = 1` is the site alone. The last step pools every site, so it is
+#'   the same for all sites.
 #' @param focal_points Optional focal points for `method = "knn"`. See [spacc()].
 #' @param focal_domain Optional polygonal focal domain. See [spacc()].
 #'
@@ -103,6 +108,7 @@ spaccPhylo <- function(x,
                        progress = TRUE,
                        seed = NULL,
                        map = FALSE,
+                       map_k = NULL,
                        focal_points = NULL,
                        focal_domain = NULL) {
 
@@ -117,7 +123,8 @@ spaccPhylo <- function(x,
 
   n_cores <- resolve_cores(n_cores, parallel)
 
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
+  if (map) map_k <- .check_map_k(map_k, nrow(x))
   site <- .resolve_coords(coords)
   coord_data <- site$coords
   stopifnot("x and coords must have same rows" = nrow(x) == nrow(coord_data))
@@ -182,7 +189,7 @@ spaccPhylo <- function(x,
   if (map && length(metric) > 0) {
     if (progress) cli_info("Computing per-site phylo map values (all sites as seeds)")
     site_values <- .site_map_values(method, coord_data, distance, site$dist_mat, n_cores,
-                                    function(orders) lapply(run(orders), .final_per_seed))
+                                    function(orders) run(orders), col = map_k)
     if (progress) cli_success("Map values computed")
   }
 
@@ -351,7 +358,7 @@ spaccPhylo <- function(x,
 }
 
 
-#' Spatial Functional Diversity Accumulation
+#' Accumulate functional diversity along a spatial order
 #'
 #' Compute spatial accumulation of functional diversity metrics based on traits.
 #'
@@ -360,7 +367,8 @@ spaccPhylo <- function(x,
 #' @param traits A species-by-traits matrix. Row names should match species (columns of x).
 #' @param metric Character vector. Metrics to compute:
 #'   - `"fdis"`: Functional Dispersion (mean distance to centroid)
-#'   - `"fric"`: Functional Richness (convex hull volume approximation)
+#'   - `"fric"`: Functional Richness (volume of the box spanned by the
+#'     trait ranges)
 #'   - `"rao"`: Rao's quadratic entropy (abundance-weighted mean pairwise
 #'     Euclidean trait distance)
 #'   - `"K"`: aggregated functional diversity (Wojcik et al. 2024), reported
@@ -374,8 +382,13 @@ spaccPhylo <- function(x,
 #' @param progress Logical. Show progress? Default `TRUE`.
 #' @param seed Integer. Random seed.
 #' @param map Logical. If `TRUE`, run accumulation from every site as seed
-#'   and store per-site final values for spatial mapping. Enables
+#'   and store per-site values at `map_k` sites for spatial mapping. Enables
 #'   [as_sf()] and `plot(type = "map")`. Default `FALSE`.
+#' @param map_k Integer. With `map = TRUE`, the number of sites accumulated
+#'   from each site before its value is read: the map shows each metric for
+#'   the site's neighbourhood of `map_k` sites. Required with `map = TRUE`;
+#'   `map_k = 1` is the site alone. The last step pools every site, so it is
+#'   the same for all sites.
 #' @param focal_points Optional focal points for `method = "knn"`. See [spacc()].
 #' @param focal_domain Optional polygonal focal domain. See [spacc()].
 #' @param axis_length_k Numeric vector, one value per trait. Length of each
@@ -397,8 +410,12 @@ spaccPhylo <- function(x,
 #' - **FDis (Functional Dispersion)**: Abundance-weighted mean distance from
 #'   the community centroid in trait space. Captures functional divergence.
 #'
-#' - **FRic (Functional Richness)**: Volume of trait space occupied (convex hull).
-#'   Requires more species than traits to compute.
+#' - **FRic (Functional Richness)**: Volume of the box spanned by the present
+#'   species in trait space, the product of their ranges on each trait. The
+#'   box contains the convex hull that functional richness is often defined
+#'   by, and equals it for a single trait. It is 0 until there are more
+#'   species than traits and the species differ on every trait. Traits enter
+#'   on their own scales.
 #'
 #' - **K (aggregated functional diversity)**: the geometric mean of four
 #'   facets between 0 and 1, each equal to 1 when species are spread
@@ -469,6 +486,7 @@ spaccFunc <- function(x,
                       progress = TRUE,
                       seed = NULL,
                       map = FALSE,
+                      map_k = NULL,
                       focal_points = NULL,
                       focal_domain = NULL,
                       axis_length_k = NULL,
@@ -482,7 +500,8 @@ spaccFunc <- function(x,
 
   n_cores <- resolve_cores(n_cores, parallel)
 
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
+  if (map) map_k <- .check_map_k(map_k, nrow(x))
   # Keep abundance data as doubles (supports non-integer abundances,
   # e.g. cover or biomass, for FDis and Rao weighting)
   storage.mode(x) <- "double"
@@ -530,7 +549,7 @@ spaccFunc <- function(x,
   if (map) {
     if (progress) cli_info("Computing per-site functional map values (all sites as seeds)")
     site_values <- .site_map_values(method, coord_data, distance, site$dist_mat, n_cores,
-                                    function(orders) lapply(run(orders), .final_per_seed))
+                                    function(orders) run(orders), col = map_k)
     if (progress) cli_success("Map values computed")
   }
 

@@ -1,4 +1,4 @@
-#' Coverage-Based Spatial Rarefaction
+#' Accumulate species with sample coverage tracking
 #'
 #' Compute spatial accumulation curves with sample coverage tracking.
 #' Allows standardization by completeness (coverage) rather than sample size,
@@ -25,8 +25,14 @@
 #' @param progress Logical. Show progress? Default `TRUE`.
 #' @param seed Integer. Random seed.
 #' @param map Logical. If `TRUE`, run accumulation from every site as seed
-#'   and store per-site final coverage and richness for spatial mapping. Enables
-#'   [as_sf()] and `plot(type = "map")`. Default `FALSE`.
+#'   and store per-site coverage, richness and individuals at `map_k` sites
+#'   for spatial mapping. Enables [as_sf()] and `plot(type = "map")`.
+#'   Default `FALSE`.
+#' @param map_k Integer. With `map = TRUE`, the number of sites accumulated
+#'   from each site before its value is read: the map shows the coverage, richness and number of individuals of
+#'   each site's neighbourhood of `map_k` sites. Required with `map = TRUE`;
+#'   `map_k = 1` is the site alone. The last step pools every site, so it is
+#'   the same for all sites.
 #' @param focal_points Optional focal points for `method = "knn"`. See [spacc()].
 #' @param focal_domain Optional polygonal focal domain. See [spacc()].
 #'
@@ -35,6 +41,8 @@
 #'   \item{individuals}{Matrix of individual counts}
 #'   \item{coverage}{Matrix of coverage estimates}
 #'   \item{pooled}{Species abundances pooled over all sites}
+#'   \item{first_site}{Species abundances of each seed's first site
+#'     (n_seeds x n_species)}
 #'   \item{coverage_type}{Coverage estimator used (`"chao"` or `"chiu"`)}
 #'   \item{n_units}{Number of units in the finite population, or `NULL`}
 #'   \item{coords, n_seeds, n_sites, method}{Parameters used}
@@ -45,8 +53,12 @@
 #' completeness that is independent of sample size.
 #'
 #' The **Chao-Jost (2012)** estimator counts singletons (f1) and doubletons
-#' (f2) in the cumulative abundance vector. It assumes individuals are sampled
-#' independently, which may not hold for plot-based spatial data.
+#' (f2) in the cumulative abundance vector of \eqn{n} individuals,
+#' \deqn{C = 1 - \frac{f_1}{n} \frac{(n-1) f_1}{(n-1) f_1 + 2 f_2},}
+#' with the second factor \eqn{\frac{(n-1)(f_1-1)}{(n-1)(f_1-1) + 2}} when
+#' there are no doubletons, as in iNEXT; one individual gives 0. It assumes
+#' individuals are sampled independently, which may not hold for plot-based
+#' spatial data.
 #'
 #' The **Chiu (2023)** estimator uses incidence frequency counts instead:
 #' Q1 (species in exactly 1 site), Q2 (species in exactly 2 sites), and G1
@@ -66,7 +78,7 @@
 #' the accumulation has visited every unit. On simulated grids its error is
 #' lower than that of the with-replacement form from \eqn{w = 0.5} on, and
 #' several-fold lower near a census; it is about equal at \eqn{w = 0.3} and
-#' larger at \eqn{w = 0.1} on a sparse grid (`vignette("extrapolation")`).
+#' larger at \eqn{w = 0.1} on a sparse grid ([Standardising by sample coverage](https://gillescolling.com/spacc/articles/coverage.html)).
 #'
 #' Coverage-based rarefaction allows fair comparison of diversity across
 #' communities with different abundances by standardizing to equal completeness
@@ -116,6 +128,7 @@ spaccCoverage <- function(x,
                           progress = TRUE,
                           seed = NULL,
                           map = FALSE,
+                          map_k = NULL,
                           focal_points = NULL,
                           focal_domain = NULL) {
 
@@ -127,7 +140,8 @@ spaccCoverage <- function(x,
 
   n_cores <- resolve_cores(n_cores, parallel)
 
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
+  if (map) map_k <- .check_map_k(map_k, nrow(x))
   site <- .resolve_coords(coords)
   coord_data <- site$coords
   stopifnot("x and coords must have same rows" = nrow(x) == nrow(coord_data))
@@ -162,10 +176,10 @@ spaccCoverage <- function(x,
     site_values <- .site_map_values(method, coord_data, distance, site$dist_mat, n_cores,
       function(orders) {
         map_result <- run(orders)
-        list(final_richness = .final_per_seed(map_result$richness),
-             final_coverage = .final_per_seed(map_result$coverage),
-             final_individuals = .final_per_seed(map_result$individuals))
-      })
+        list(richness = map_result$richness,
+             coverage = map_result$coverage,
+             individuals = map_result$individuals)
+      }, col = map_k)
     if (progress) cli_success("Map values computed")
   }
 
@@ -175,6 +189,7 @@ spaccCoverage <- function(x,
       individuals = result$individuals,
       coverage = result$coverage,
       pooled = colSums(x),
+      first_site = x[ordering$orders[, 1], , drop = FALSE],
       coords = coord_data,
       site_values = site_values,
       n_seeds = ordering$n_seeds,
@@ -199,7 +214,32 @@ spaccCoverage <- function(x,
 }
 
 
-#' Interpolate Richness at Target Coverage Levels
+# Hill numbers of order q at target coverages along the curve of one seed.
+# Between two consecutive sites the value is linear in coverage. A target
+# below the coverage of the first site is reached inside that site: the value
+# is the rarefied Hill number of the site's individuals at the sample size
+# whose expected coverage equals the target (Chao & Jost 2012). NA above the
+# final coverage.
+.curve_at_coverage <- function(curve, coverage, first_site, target, q) {
+  value <- interpolate_at_coverage(as.numeric(curve), coverage, target)
+  inside_first <- target < coverage[1]
+  if (any(inside_first)) {
+    if (is.null(first_site)) stop("x was created by an older spacc version; recompute it",
+                                  call. = FALSE)
+    value[inside_first] <- calc_hill_at_coverage(as.numeric(first_site),
+                                                 target[inside_first], q)$hill[1, ]
+  }
+  value
+}
+
+
+# Label of a coverage level in percent, with the digits that tell targets apart.
+.coverage_percent <- function(coverage) {
+  vapply(coverage * 100, format, character(1), digits = 10)
+}
+
+
+#' Interpolate richness at target coverage levels
 #'
 #' Estimate species richness at specified coverage levels by interpolation.
 #'
@@ -209,6 +249,16 @@ spaccCoverage <- function(x,
 #'
 #' @return A data.frame with columns for each target coverage level,
 #'   showing interpolated richness for each seed.
+#'
+#' @details
+#' Each seed's curve gives richness and coverage after 1, 2, ... sites. A
+#' target between the coverages of two consecutive sites is read off by linear
+#' interpolation in coverage. A target below the coverage of the seed's first
+#' site is reached inside that site, so the value is the coverage-based
+#' rarefaction of that site's individuals (Chao & Jost 2012): the expected
+#' richness of a random subsample of the size whose expected coverage equals
+#' the target, as in `iNEXT::estimateD(base = "coverage")`. A target above the
+#' seed's final coverage gives `NA`; [extrapolateCoverage()] goes beyond it.
 #'
 #' @references
 #' Chao, A. & Jost, L. (2012). Coverage-based rarefaction and extrapolation:
@@ -220,15 +270,15 @@ interpolateCoverage <- function(x, target = c(0.90, 0.95, 0.99)) {
   stopifnot(all(target >= 0 & target <= 1))
 
   rows <- lapply(seq_len(x$n_seeds), function(s) {
-    interpolate_at_coverage(x$richness[s, ], x$coverage[s, ], target)
+    .curve_at_coverage(x$richness[s, ], x$coverage[s, ], x$first_site[s, ], target, 0)
   })
   result <- matrix(unlist(rows), nrow = x$n_seeds, byrow = TRUE)
-  colnames(result) <- paste0("C", target * 100)
+  colnames(result) <- paste0("C", .coverage_percent(target))
   as.data.frame(result)
 }
 
 
-#' Extrapolate Diversity Beyond Observed Coverage
+#' Extrapolate diversity beyond observed coverage
 #'
 #' Hill numbers at target sample coverages along a coverage-tracking
 #' accumulation, interpolated within the observed coverage and extrapolated
@@ -252,7 +302,9 @@ interpolateCoverage <- function(x, target = c(0.90, 0.95, 0.99)) {
 #'
 #' @details
 #' A target at or below a seed's final coverage is read off that seed's
-#' spatial accumulation curve by linear interpolation in coverage. Above it,
+#' spatial accumulation curve as in [interpolateCoverage()]: by linear
+#' interpolation in coverage between sites, and by rarefaction of the first
+#' site below that site's coverage. Above the final coverage,
 #' every seed has accumulated the same pooled sample, so the value is the
 #' coverage-based extrapolation of the pooled abundances (Chao et al. 2014):
 #' the sample size reaching the target coverage is found from the
@@ -312,12 +364,12 @@ extrapolateCoverage <- function(x, target_coverage = c(0.90, 0.95, 0.99), q = 0)
   pooled <- calc_hill_at_coverage(as.numeric(x$pooled), target_coverage, q)$hill[1, ]
 
   result <- matrix(NA_real_, nrow = x$n_seeds, ncol = length(target_coverage))
-  colnames(result) <- paste0("C", target_coverage * 100)
+  colnames(result) <- paste0("C", .coverage_percent(target_coverage))
   for (s in seq_len(x$n_seeds)) {
     within <- !beyond[s, ]
     if (any(within)) {
-      result[s, within] <- interpolate_at_coverage(as.numeric(curves[s, ]), x$coverage[s, ],
-                                                   target_coverage[within])
+      result[s, within] <- .curve_at_coverage(curves[s, ], x$coverage[s, ], x$first_site[s, ],
+                                              target_coverage[within], q)
     }
     result[s, !within] <- pooled[!within]
   }
@@ -341,15 +393,15 @@ extrapolateCoverage <- function(x, target_coverage = c(0.90, 0.95, 0.99), q = 0)
 print.spacc_coverage_ext <- function(x, ...) {
   cat("Coverage-based extrapolation\n")
   cat(strrep("-", 32), "\n")
-  cat(sprintf("Diversity order: q = %d\n", x$q))
+  cat(sprintf("Diversity order: q = %g\n", x$q))
   cat(sprintf("Observed coverage: %.1f%%\n", x$observed_coverage * 100))
   cat(sprintf("Observed richness: %.1f\n", x$observed_richness))
   cat("\nExtrapolated richness:\n")
   means <- colMeans(x$richness, na.rm = TRUE)
   sds <- apply(x$richness, 2, stats::sd, na.rm = TRUE)
+  labels <- .coverage_percent(x$target_coverage)
   for (i in seq_along(x$target_coverage)) {
-    cat(sprintf("  C=%.0f%%: %.1f (+/- %.1f)\n",
-                x$target_coverage[i] * 100, means[i], sds[i]))
+    cat(sprintf("  C=%s%%: %.1f (+/- %.1f)\n", labels[i], means[i], sds[i]))
   }
   invisible(x)
 }
@@ -389,7 +441,7 @@ plot.spacc_coverage_ext <- function(x, ci = TRUE, ci_alpha = 0.2, ...) {
   df_ext <- df_ext[df_ext$coverage > max(df_obs$coverage, na.rm = TRUE), , drop = FALSE]
 
   p <- .plot_curve(df_obs, x = "coverage", y = "richness",
-                   xlab = "Sample coverage", ylab = sprintf("Diversity (q = %d)", x$q),
+                   xlab = "Sample coverage", ylab = sprintf("Diversity (q = %g)", x$q),
                    title = "Coverage-Based Extrapolation",
                    subtitle = sprintf("Observed coverage: %.1f%%", x$observed_coverage * 100),
                    ci = ci, ci_alpha = ci_alpha)
@@ -437,7 +489,7 @@ summary.spacc_coverage <- function(object, ci_level = 0.95, ...) {
 plot.spacc_coverage <- function(x, type = c("curve", "map"),
                                  xaxis = c("sites", "coverage", "individuals"),
                                  ci = TRUE, ci_alpha = 0.2,
-                                 metric = c("final_coverage", "final_richness", "final_individuals"),
+                                 metric = c("coverage", "richness", "individuals"),
                                  point_size = 3, palette = "viridis", ...) {
   type <- match.arg(type)
 

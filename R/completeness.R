@@ -1,4 +1,4 @@
-#' Sample Completeness Profile
+#' Compute a sample completeness profile across diversity orders
 #'
 #' Compute the ratio of observed to estimated diversity across diversity orders,
 #' measuring how complete a sample is at each level of the Hill number spectrum.
@@ -62,7 +62,7 @@
 #' @export
 completenessProfile <- function(x, q = seq(0, 2, by = 0.2),
                                  coords = NULL) {
-  x <- as.matrix(x)
+  x <- .as_species_matrix(x)
   n_sites <- nrow(x)
   n_species <- ncol(x)
 
